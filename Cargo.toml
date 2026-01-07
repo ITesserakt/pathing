@@ -1,0 +1,87 @@
+[package]
+name = "pathing"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+bevy_framepace = "0.20"
+clap = "4.5"
+i_overlay = "4.1.1"
+lyon_tessellation = "1.0.16"
+ordered-float = "5.1.0"
+rayon = "1.11.0"
+serde = "1"
+serde_json = "1"
+
+[dependencies.bevy]
+version = "0.17.2"
+default-features = false
+features = [
+    "std",
+    "async_executor",
+    #  "android-game-activity",
+    #  "android_shared_stdcxx",
+    #      "animation",
+    "bevy_asset",
+    #  "bevy_audio",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_post_process",
+    "bevy_anti_alias",
+    #  "bevy_gilrs",
+    "bevy_gizmos",
+    #  "bevy_gltf",
+    #  "bevy_input_focus",
+    "bevy_log",
+    "bevy_mesh_picking_backend",
+    #  "bevy_pbr",
+    "bevy_picking",
+    "bevy_render",
+    #      "bevy_scene",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_camera",
+    "bevy_light",
+    "bevy_shader",
+    #    "bevy_sprite",
+    #    "bevy_sprite_picking_backend",
+    #    "bevy_sprite_render",
+    #  "bevy_state",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_ui_picking_backend",
+    "bevy_ui_render",
+    "bevy_window",
+    "bevy_winit",
+    #  "custom_cursor",
+    "default_font",
+    #  "hdr",
+    #  "ktx2",
+    "multi_threaded",
+    "png",
+    #  "reflect_auto_register",
+    #  "smaa_luts",
+    #  "sysinfo_plugin",
+    #  "tonemapping_luts",
+    #  "vorbis",
+    #  "webgl2",
+    #  "x11",
+    "wayland",
+    #  "debug",
+    #  "zstd_rust",
+    "bevy_dev_tools",
+    "experimental_bevy_feathers"
+]
+
+[profile.dev]
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
