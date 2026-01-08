@@ -1,4 +1,23 @@
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, ValueEnum, Clone, Copy)]
+pub enum Mode {
+    /// Launch a gui app to visualize work
+    Gui,
+    /// Iterate over a set of hyperparameters and create a report
+    Headless,
+}
+
+#[derive(Debug, Parser)]
+pub struct Cli {
+    #[arg(required = true)]
+    pub input_file_path: PathBuf,
+    #[arg(short, long, default_value = "gui")]
+    pub mode: Mode,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

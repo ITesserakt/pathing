@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 bevy_framepace = "0.20"
-clap = "4.5"
+clap = { version = "4.5", features = ["derive"] }
 i_overlay = "4.1.1"
 lyon_tessellation = "1.0.16"
 ordered-float = "5.1.0"

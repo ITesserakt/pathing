@@ -1,32 +1,24 @@
 extern crate core;
 
+use crate::config::{Cli, Mode};
 use crate::render::ViewerPlugin;
 use crate::stepping::SteppingPlugin;
-use anyhow::bail;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{PowerPreference, RenderCreation, WgpuSettings};
 use bevy::winit::WinitSettings;
 use bevy_framepace::FramepacePlugin;
+use clap::Parser;
 use config::Item;
 use pathing::domain::{EndPoint, GenerationInfo, Obstacle, StartPoint};
-use pathing::vector::VectorSolverPlugin;
-use std::env;
+use pathing::vector::{VectorSolverPlugin, VectorSolverViewPlugin};
 use std::fs::File;
 
 mod config;
 mod render;
 mod stepping;
 
-fn main() -> Result<AppExit, anyhow::Error> {
-    let mut args = env::args();
-    let _ = args.next();
-    let Some(input_file_path) = args.next() else {
-        bail!("Expected a path to input file as first argument");
-    };
-    let data: Vec<Item> = serde_json::from_reader(File::open(input_file_path)?)?;
-    let mut app = App::new();
-
+fn populate_app(app: &mut App, data: Vec<Item>) {
     for item in data {
         match item {
             Item::Info {
@@ -62,7 +54,9 @@ fn main() -> Result<AppExit, anyhow::Error> {
             }
         }
     }
+}
 
+fn launch_gui_mode(app: &mut App) -> Result<AppExit, anyhow::Error> {
     Ok(app
         .add_plugins(DefaultPlugins.set(RenderPlugin {
             render_creation: RenderCreation::Automatic(WgpuSettings {
@@ -75,6 +69,26 @@ fn main() -> Result<AppExit, anyhow::Error> {
         .add_plugins(FramepacePlugin)
         .add_plugins(ViewerPlugin)
         .add_plugins(VectorSolverPlugin)
+        .add_plugins(VectorSolverViewPlugin)
         .add_plugins(SteppingPlugin)
         .run())
+}
+
+fn launch_headless_mode(app: &mut App) -> Result<AppExit, anyhow::Error> {
+    Ok(app
+        .add_plugins(MinimalPlugins)
+        .add_plugins(VectorSolverPlugin)
+        .run())
+}
+
+fn main() -> Result<AppExit, anyhow::Error> {
+    let cli = Cli::parse();
+    let data = serde_json::from_reader(File::open(cli.input_file_path)?)?;
+    let mut app = App::new();
+    populate_app(&mut app, data);
+
+    match cli.mode {
+        Mode::Gui => launch_gui_mode(&mut app),
+        Mode::Headless => launch_headless_mode(&mut app),
+    }
 }

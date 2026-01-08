@@ -55,6 +55,7 @@ pub struct VectorSolverProperties {
 pub struct RunState(bool);
 
 pub struct VectorSolverPlugin;
+pub struct VectorSolverViewPlugin;
 
 #[derive(Debug, Default, Reflect, GizmoConfigGroup)]
 struct OptimizedPathGizmoGroup;
@@ -79,10 +80,7 @@ impl Plugin for VectorSolverPlugin {
         app.init_resource::<RunState>()
             .init_resource::<VectorSolverConfig>()
             .init_resource::<VectorSolverProperties>()
-            .init_gizmo_group::<OptimizedPathGizmoGroup>()
             .add_systems(PreStartup, combine_obstacles)
-            .add_systems(Startup, config_gizmos)
-            .add_systems(Update, draw_state)
             .add_systems(
                 Update,
                 reset_solver.before(solve).run_if(
@@ -103,6 +101,14 @@ impl Plugin for VectorSolverPlugin {
                 Update,
                 sync_properties.run_if(resource_exists_and_changed::<VectorState>),
             );
+    }
+}
+
+impl Plugin for VectorSolverViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_gizmo_group::<OptimizedPathGizmoGroup>()
+            .add_systems(Startup, config_gizmos)
+            .add_systems(Update, draw_state);
     }
 }
 
