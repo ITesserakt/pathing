@@ -1,5 +1,5 @@
 use crate::domain::*;
-use crate::vector::{VectorSolverConfig, VectorSolverProperties};
+use crate::vector::{Solution, VectorSolverConfig, VectorSolverProperties};
 use bevy::ecs::query::QueryData;
 use bevy::feathers::FeathersPlugins;
 use bevy::feathers::controls::{SliderProps, checkbox, slider};
@@ -67,10 +67,13 @@ impl Plugin for ViewerPlugin {
             )
             .add_systems(
                 PreUpdate,
-                update_search_area.run_if(
-                    resource_changed::<StartPoint>
-                        .or(resource_changed::<EndPoint>)
-                        .or(any_match_filter::<(Changed<Transform>, With<Obstacle>)>),
+                (
+                    update_search_area.run_if(
+                        resource_changed::<StartPoint>
+                            .or(resource_changed::<EndPoint>)
+                            .or(any_match_filter::<(Changed<Transform>, With<Obstacle>)>),
+                    ),
+                    set_default_font,
                 ),
             )
             .add_systems(Last, apply_zoom)
@@ -101,13 +104,14 @@ impl Plugin for ViewerPlugin {
                     update_properties::<SolvedOutMonitor, (&mut Text, &mut TextColor)>(
                         |p, (mut output, mut color)| {
                             output.0.clear();
-                            if p.solved {
-                                _ = write!(output.0, "Yes");
-                                color.0 = Srgba::GREEN.darker(0.1).into();
-                            } else {
-                                _ = write!(output.0, "No");
-                                color.0 = Srgba::RED.darker(0.1).into();
-                            }
+                            let (t, c) = match p.solved {
+                                Solution::Pending => ("???", Color::WHITE),
+                                Solution::Ready => ("yes", Srgba::GREEN.into()),
+                                Solution::Unsolvable => ("no", Srgba::RED.into()),
+                            };
+                            output.clear();
+                            output.push_str(t);
+                            color.0 = c;
                         },
                     )
                     .run_if(resource_changed::<VectorSolverProperties>),
@@ -134,6 +138,20 @@ impl Plugin for ViewerPlugin {
             .add_observer(highlight_obstacle)
             .add_observer(dehighlight_obstacle)
             .add_observer(update_interactable_object);
+    }
+}
+
+#[derive(Debug, Component)]
+#[require(TextFont)]
+pub struct NoDefaultFont;
+
+fn set_default_font(
+    texts: Query<&mut TextFont, (With<Text>, Added<TextFont>, Without<NoDefaultFont>)>,
+    asset_server: Res<AssetServer>,
+) {
+    let font = asset_server.load("Comic Sans MS.ttf");
+    for mut text_font in texts {
+        text_font.font = font.clone();
     }
 }
 

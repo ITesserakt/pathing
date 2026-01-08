@@ -27,6 +27,7 @@ struct VectorState {
     goals: VecDeque<Goal>,
     path: Vec<(Vec2, Vec2)>,
     time_elapsed: Duration,
+    unsolvable: bool,
 }
 
 #[derive(Debug, Resource)]
@@ -36,9 +37,17 @@ pub struct VectorSolverConfig {
     pub trial_vector_dissipation: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Solution {
+    #[default]
+    Pending,
+    Ready,
+    Unsolvable,
+}
+
 #[derive(Debug, Resource, Default)]
 pub struct VectorSolverProperties {
-    pub solved: bool,
+    pub solved: Solution,
     pub path_length: f32,
     pub time_to_solve: Duration,
 }
@@ -103,7 +112,8 @@ impl VectorState {
         self.goals.clear();
         self.goals.push_back(start_goal);
         self.path.clear();
-        self.time_elapsed = Duration::ZERO
+        self.time_elapsed = Duration::ZERO;
+        self.unsolvable = false;
     }
 
     fn new(start_goal: Goal) -> Self {
@@ -111,6 +121,7 @@ impl VectorState {
             path: vec![],
             goals: VecDeque::from([start_goal]),
             time_elapsed: Duration::ZERO,
+            unsolvable: false,
         }
     }
 }
@@ -181,7 +192,11 @@ fn reset_solver(
 }
 
 fn sync_properties(state: Res<VectorState>, mut properties: ResMut<VectorSolverProperties>) {
-    properties.solved = state.goals.is_empty();
+    properties.solved = match (state.goals.len(), state.unsolvable) {
+        (_, true) => Solution::Unsolvable,
+        (0, false) => Solution::Ready,
+        (_, false) => Solution::Pending,
+    };
     properties.path_length = state.path.iter().map(|(from, to)| from.distance(*to)).sum();
     properties.time_to_solve += state.time_elapsed;
 }
@@ -241,7 +256,7 @@ fn solve_single_goal(
             let local_intersection = obstacle.ray_intersection(isometry, &cast).min_by_key(|it| {
                 let original_cast_segment = Segment2d::new(origin, destination);
                 let distance = point_segment_distance_2d(it.point, original_cast_segment);
-                OrderedFloat(distance )
+                OrderedFloat(distance)
             });
 
             if let Some(hit) = local_intersection {
@@ -261,14 +276,14 @@ fn solve(
     mut obstacles: Query<(&Transform, &Obstacle, &Aabb, &mut Center)>,
     config: Res<VectorSolverConfig>,
 ) {
-    if state.goals.is_empty() {
+    if state.goals.is_empty() || state.unsolvable {
         return;
     }
     let now = Instant::now();
     let to_take = state.goals.len().min(config.goals_per_frame);
     let range = state.goals.len() - to_take..;
     let to_process = state.goals.drain(range).collect::<Vec<_>>();
-    for goal in to_process.into_iter().rev() {
+    'goals: for goal in to_process.into_iter().rev() {
         let Some(rx) = solve_single_goal(
             goal.origin,
             goal.destination,
@@ -279,12 +294,18 @@ fn solve(
             continue;
         };
 
-        let intersection = match rx.recv() {
-            Ok(Some(x)) => x,
-            Ok(None) => continue,
-            Err(_) => {
-                state.path.push((goal.origin, goal.destination));
-                continue;
+        let intersection = 'receives: loop {
+            match rx.recv() {
+                Ok(Some(x)) => break 'receives x,
+                // Point end up inside some obstacle or resulting line will intersect obstacle
+                Ok(None) => {
+                    state.unsolvable = true;
+                    return;
+                },
+                Err(_) => {
+                    state.path.push((goal.origin, goal.destination));
+                    continue 'goals;
+                }
             }
         };
         state.goals.push_back(Goal::new(goal.origin, intersection));
