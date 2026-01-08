@@ -1,4 +1,4 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,4 +27,3 @@ pub enum Item {
     #[serde(rename_all = "camelCase")]
     Polygon { points: Vec<DataPoint> },
 }
-

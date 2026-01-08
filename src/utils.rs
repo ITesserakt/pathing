@@ -5,14 +5,12 @@ use bevy::prelude::*;
 pub struct RayPolygonHit {
     pub point: Vec2,
     pub segment: Segment2d,
-    pub distance: f32
+    #[allow(unused)]
+    pub distance: f32,
 }
 
 #[inline(always)]
-pub fn point_segment_distance_2d(
-    p: Vec2,
-    Segment2d { vertices: [a, b] }: Segment2d
-) -> f32 {
+pub fn point_segment_distance_2d(p: Vec2, Segment2d { vertices: [a, b] }: Segment2d) -> f32 {
     let delta = f32::EPSILON.sqrt();
     let v1 = b - a;
     let v2 = p - a;
@@ -75,7 +73,7 @@ impl TriangleExt for Triangle2d {
     fn transformed_by(self, isometry: impl Into<Isometry2d>) -> Self {
         let isometry = isometry.into();
         Self {
-            vertices: self.vertices.map(|it| isometry.transform_point(it))
+            vertices: self.vertices.map(|it| isometry.transform_point(it)),
         }
     }
 }

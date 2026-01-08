@@ -2,7 +2,6 @@ extern crate core;
 
 use crate::render::ViewerPlugin;
 use crate::stepping::SteppingPlugin;
-use crate::vector::VectorSolverPlugin;
 use anyhow::bail;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
@@ -10,16 +9,14 @@ use bevy::render::settings::{PowerPreference, RenderCreation, WgpuSettings};
 use bevy::winit::WinitSettings;
 use bevy_framepace::FramepacePlugin;
 use config::Item;
-use domain::*;
+use pathing::domain::{EndPoint, GenerationInfo, Obstacle, StartPoint};
+use pathing::vector::VectorSolverPlugin;
 use std::env;
 use std::fs::File;
 
 mod config;
-mod domain;
 mod render;
 mod stepping;
-mod utils;
-mod vector;
 
 fn main() -> Result<AppExit, anyhow::Error> {
     let mut args = env::args();

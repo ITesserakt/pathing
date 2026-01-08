@@ -1,5 +1,4 @@
 use crate::domain::{EndPoint, Obstacle, StartPoint};
-use crate::stepping::Stepping;
 use crate::utils::point_segment_distance_2d;
 use bevy::camera::primitives::Aabb;
 use bevy::math::bounding::{Aabb2d, BoundingVolume, RayCast2d};
@@ -52,10 +51,18 @@ pub struct VectorSolverProperties {
     pub time_to_solve: Duration,
 }
 
+#[derive(Debug, Resource, Default, PartialEq, Eq, Clone, Copy)]
+pub struct RunState(bool);
+
 pub struct VectorSolverPlugin;
 
 #[derive(Debug, Default, Reflect, GizmoConfigGroup)]
 struct OptimizedPathGizmoGroup;
+
+impl RunState {
+    pub const RUNNING: Self = Self(true);
+    pub const IDLE: Self = Self(false);
+}
 
 impl Default for VectorSolverConfig {
     fn default() -> Self {
@@ -69,7 +76,8 @@ impl Default for VectorSolverConfig {
 
 impl Plugin for VectorSolverPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VectorSolverConfig>()
+        app.init_resource::<RunState>()
+            .init_resource::<VectorSolverConfig>()
             .init_resource::<VectorSolverProperties>()
             .init_gizmo_group::<OptimizedPathGizmoGroup>()
             .add_systems(PreStartup, combine_obstacles)
@@ -87,7 +95,7 @@ impl Plugin for VectorSolverPlugin {
             .add_systems(
                 Update,
                 solve.run_if(
-                    resource_equals(Stepping::RUNNING)
+                    resource_exists_and_equals(RunState::RUNNING)
                         .and(resource_exists_and_changed::<VectorState>),
                 ),
             )
@@ -301,7 +309,7 @@ fn solve(
                 Ok(None) => {
                     state.unsolvable = true;
                     return;
-                },
+                }
                 Err(_) => {
                     state.path.push((goal.origin, goal.destination));
                     continue 'goals;

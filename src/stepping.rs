@@ -2,11 +2,9 @@ use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::prelude::*;
 use bevy::ui_widgets::observe;
 use bevy::window::RequestRedraw;
+use pathing::vector::RunState;
 
 pub struct SteppingPlugin;
-
-#[derive(Debug, PartialEq, Resource, Eq, Default)]
-pub struct Stepping(bool);
 
 #[derive(Debug, Resource)]
 struct SteppingState {
@@ -17,22 +15,16 @@ struct SteppingState {
 #[derive(Debug, Component)]
 struct RunButton;
 
-impl Stepping {
-    pub const RUNNING: Self = Stepping(true);
-}
-
 impl Plugin for SteppingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Stepping>()
-            .add_systems(Startup, build_ui)
-            .add_systems(
-                First,
-                (
-                    update_step,
-                    update_run_button.run_if(resource_changed::<SteppingState>),
-                    update_stepping,
-                ),
-            );
+        app.add_systems(Startup, build_ui).add_systems(
+            First,
+            (
+                update_step,
+                update_run_button.run_if(resource_changed::<SteppingState>),
+                update_stepping,
+            ),
+        );
 
         embedded_asset!(app, "../assets/icons8-play-32.png");
         embedded_asset!(app, "../assets/icons8-pause-32.png");
@@ -81,8 +73,11 @@ fn update_step(mut state: ResMut<SteppingState>) {
     }
 }
 
-fn update_stepping(state: Res<SteppingState>, mut view: ResMut<Stepping>) {
-    view.0 = state.running;
+fn update_stepping(state: Res<SteppingState>, mut view: ResMut<RunState>) {
+    match state.running {
+        true => *view = RunState::RUNNING,
+        false => *view = RunState::IDLE,
+    }
 }
 
 fn on_step_button_click(

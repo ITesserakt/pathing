@@ -1,5 +1,4 @@
-use crate::domain::*;
-use crate::vector::{Solution, VectorSolverConfig, VectorSolverProperties};
+use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::ecs::query::QueryData;
 use bevy::feathers::FeathersPlugins;
 use bevy::feathers::controls::{SliderProps, checkbox, slider};
@@ -13,6 +12,8 @@ use bevy::{
     math::bounding::{Aabb2d, BoundingVolume},
     prelude::*,
 };
+use pathing::vector::{VectorSolverConfig, VectorSolverProperties, Solution};
+use pathing::domain::{EndPoint, Obstacle, StartPoint, SearchArea};
 use std::fmt::Write;
 use std::time::Duration;
 
@@ -138,6 +139,8 @@ impl Plugin for ViewerPlugin {
             .add_observer(highlight_obstacle)
             .add_observer(dehighlight_obstacle)
             .add_observer(update_interactable_object);
+
+        embedded_asset!(app, "../assets/Comic Sans MS.ttf");
     }
 }
 
@@ -148,8 +151,8 @@ pub struct NoDefaultFont;
 fn set_default_font(
     texts: Query<&mut TextFont, (With<Text>, Added<TextFont>, Without<NoDefaultFont>)>,
     asset_server: Res<AssetServer>,
-) {
-    let font = asset_server.load("Comic Sans MS.ttf");
+) { 
+    let font = load_embedded_asset!(&*asset_server, "../assets/Comic Sans MS.ttf");
     for mut text_font in texts {
         text_font.font = font.clone();
     }
