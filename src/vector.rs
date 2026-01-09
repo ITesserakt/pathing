@@ -308,11 +308,16 @@ fn solve(
             continue;
         };
 
+        let mut any_broken = false;
         let intersection = 'receives: loop {
             match rx.recv() {
                 Ok(Some(x)) => break 'receives x,
                 // Point end up inside some obstacle or resulting line will intersect obstacle
                 Ok(None) => {
+                    any_broken = true;
+                    continue 'receives;
+                }
+                Err(_) if any_broken => {
                     state.unsolvable = true;
                     return;
                 }

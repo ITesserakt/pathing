@@ -1,6 +1,7 @@
 extern crate core;
 
 use crate::config::{Cli, Mode};
+use crate::headless::HeadlessPlugin;
 use crate::render::ViewerPlugin;
 use crate::stepping::SteppingPlugin;
 use bevy::prelude::*;
@@ -15,6 +16,7 @@ use pathing::vector::{VectorSolverPlugin, VectorSolverViewPlugin};
 use std::fs::File;
 
 mod config;
+mod headless;
 mod render;
 mod stepping;
 
@@ -78,6 +80,7 @@ fn launch_headless_mode(app: &mut App) -> Result<AppExit, anyhow::Error> {
     Ok(app
         .add_plugins(MinimalPlugins)
         .add_plugins(VectorSolverPlugin)
+        .add_plugins(HeadlessPlugin)
         .run())
 }
 
