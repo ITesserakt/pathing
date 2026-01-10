@@ -1,3 +1,8 @@
+[workspace]
+members = [
+    "libheatmap"
+]
+
 [package]
 name = "pathing"
 version = "0.1.0"
@@ -7,7 +12,11 @@ edition = "2024"
 anyhow = "1"
 bevy_framepace = "0.20"
 clap = { version = "4.5", features = ["derive"] }
+clap-stdin = "0.8"
 i_overlay = "4.1.1"
+image = { version = "0.25", features = ["png"] }
+humantime = "2.3"
+libheatmap = { version = "0.1", path = "libheatmap" }
 lyon_tessellation = "1.0.16"
 ordered-float = "5.1.0"
 rayon = "1.11.0"
