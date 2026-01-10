@@ -72,7 +72,7 @@ pub struct Obstacle {
 pub struct ObstacleMeshBuilder(Cell<VertexBuffers<Vec3A, u16>>);
 
 #[derive(Debug, Resource, Deref, DerefMut)]
-pub struct SearchArea(Aabb2d);
+pub struct SearchArea(pub Aabb2d);
 
 impl Obstacle {
     pub fn new(path: impl IntoIterator<Item = Vec2>) -> anyhow::Result<(Self, Vec2)> {

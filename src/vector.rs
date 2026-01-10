@@ -29,7 +29,7 @@ struct VectorState {
     unsolvable: bool,
 }
 
-#[derive(Debug, Resource)]
+#[derive(Debug, Resource, Clone)]
 pub struct VectorSolverConfig {
     pub goals_per_frame: usize,
     pub obstacle_offset: f32,

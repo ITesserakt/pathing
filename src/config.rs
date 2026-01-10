@@ -1,22 +1,60 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap_stdin::FileOrStdout;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, ValueEnum, Clone, Copy)]
+#[derive(Debug, Subcommand)]
 pub enum Mode {
-    /// Launch a gui app to visualize work
+    /// Launch a gui app to visualize work; used by default if no other option is present
     Gui,
     /// Iterate over a set of hyperparameters and create a report
-    Headless,
+    HyperHeadless(HyperHeadlessArgs),
+    ImageHeadless(ImageHeadlessArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum MovablePoint {
+    Start,
+    End,
+}
+
+#[derive(Debug, Args)]
+pub struct ImageHeadlessArgs {
+    #[arg(short, long, default_value_t = 1)]
+    pub goals_per_frame: usize,
+    #[arg(short, long, default_value_t = 0.1)]
+    pub obstacle_offset: f32,
+    #[arg(short, long, default_value_t = 0.0)]
+    pub trial_vector_dissipation: f32,
+    /// Time interval for which a complete solution should fit
+    #[arg(short, long, value_parser = humantime::parse_duration, default_value = "30ms")]
+    pub timeout: Duration,
+    /// Path to the file where gathered data will live (or `-` for stdin)
+    #[arg(short, long, default_value = "-")]
+    pub output: FileOrStdout,
+    #[arg(default_value = "start")]
+    pub point_to_move: MovablePoint,
+    #[arg(default_value_t = 10_000)]
+    pub density: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct HyperHeadlessArgs {
+    /// Time interval for which a complete solution should fit
+    #[arg(short, long, value_parser = humantime::parse_duration, default_value = "30ms")]
+    pub timeout: Duration,
+    /// Path to the file where gathered data will live (or `-` for stdin)
+    #[arg(short, long, default_value = "-")]
+    pub output: FileOrStdout,
 }
 
 #[derive(Debug, Parser)]
 pub struct Cli {
     #[arg(required = true)]
     pub input_file_path: PathBuf,
-    #[arg(short, long, default_value = "gui")]
-    pub mode: Mode,
+    #[command(subcommand)]
+    pub mode: Option<Mode>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

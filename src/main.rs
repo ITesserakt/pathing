@@ -1,7 +1,7 @@
 extern crate core;
 
-use crate::config::{Cli, Mode};
-use crate::headless::HeadlessPlugin;
+use crate::config::{Cli, HyperHeadlessArgs, ImageHeadlessArgs, Mode};
+use crate::headless::{HyperHeadlessPlugin, ImageHeadlessPlugin};
 use crate::render::ViewerPlugin;
 use crate::stepping::SteppingPlugin;
 use bevy::prelude::*;
@@ -76,11 +76,25 @@ fn launch_gui_mode(app: &mut App) -> Result<AppExit, anyhow::Error> {
         .run())
 }
 
-fn launch_headless_mode(app: &mut App) -> Result<AppExit, anyhow::Error> {
+fn launch_hyper_headless_mode(
+    app: &mut App,
+    args: HyperHeadlessArgs,
+) -> Result<AppExit, anyhow::Error> {
     Ok(app
         .add_plugins(MinimalPlugins)
         .add_plugins(VectorSolverPlugin)
-        .add_plugins(HeadlessPlugin)
+        .add_plugins(HyperHeadlessPlugin(args))
+        .run())
+}
+
+fn launch_image_headless_mode(
+    app: &mut App,
+    args: ImageHeadlessArgs,
+) -> Result<AppExit, anyhow::Error> {
+    Ok(app
+        .add_plugins(MinimalPlugins)
+        .add_plugins(VectorSolverPlugin)
+        .add_plugins(ImageHeadlessPlugin(args))
         .run())
 }
 
@@ -91,7 +105,9 @@ fn main() -> Result<AppExit, anyhow::Error> {
     populate_app(&mut app, data);
 
     match cli.mode {
-        Mode::Gui => launch_gui_mode(&mut app),
-        Mode::Headless => launch_headless_mode(&mut app),
+        None => launch_gui_mode(&mut app),
+        Some(Mode::Gui) => launch_gui_mode(&mut app),
+        Some(Mode::HyperHeadless(args)) => launch_hyper_headless_mode(&mut app, args),
+        Some(Mode::ImageHeadless(args)) => launch_image_headless_mode(&mut app, args),
     }
 }
