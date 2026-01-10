@@ -2,7 +2,7 @@ use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::prelude::*;
 use bevy::ui_widgets::observe;
 use bevy::window::RequestRedraw;
-use pathing::vector::RunState;
+use pathing::vector;
 
 pub struct SteppingPlugin;
 
@@ -73,10 +73,17 @@ fn update_step(mut state: ResMut<SteppingState>) {
     }
 }
 
-fn update_stepping(state: Res<SteppingState>, mut view: ResMut<RunState>) {
-    match state.running {
-        true => *view = RunState::RUNNING,
-        false => *view = RunState::IDLE,
+fn update_stepping(
+    state: Res<SteppingState>,
+    solvers: Query<(Entity, &vector::Solution), With<vector::Properties>>,
+    mut commands: Commands,
+) {
+    for (id, solution) in solvers {
+        if state.running && matches!(solution, vector::Solution::Disabled) {
+            commands.entity(id).insert(vector::Solution::Pending);
+        } else if !state.running && matches!(solution, vector::Solution::Pending) {
+            commands.entity(id).insert(vector::Solution::Disabled);
+        }
     }
 }
 

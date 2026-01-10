@@ -21,11 +21,11 @@ pub enum MovablePoint {
 
 #[derive(Debug, Args)]
 pub struct ImageHeadlessArgs {
-    #[arg(short, long, default_value_t = 1)]
+    #[arg(long, default_value_t = 1)]
     pub goals_per_frame: usize,
-    #[arg(short, long, default_value_t = 0.1)]
+    #[arg(long, default_value_t = 0.1)]
     pub obstacle_offset: f32,
-    #[arg(short, long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0)]
     pub trial_vector_dissipation: f32,
     /// Time interval for which a complete solution should fit
     #[arg(short, long, value_parser = humantime::parse_duration, default_value = "30ms")]

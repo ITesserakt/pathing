@@ -1,6 +1,8 @@
-use crate::domain::{EndPoint, Obstacle, StartPoint};
+use crate::domain::Obstacle;
 use crate::utils::point_segment_distance_2d;
 use bevy::camera::primitives::Aabb;
+use bevy::ecs::batching::BatchingStrategy;
+use bevy::ecs::entity::EntityHashMap;
 use bevy::math::bounding::{Aabb2d, BoundingVolume, RayCast2d};
 use bevy::prelude::*;
 use bevy::window::RequestRedraw;
@@ -8,11 +10,11 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
 use ordered_float::OrderedFloat;
+use smallvec::SmallVec;
 use std::collections::{HashSet, VecDeque};
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Goal {
     destination: Vec2,
     origin: Vec2,
@@ -21,94 +23,70 @@ struct Goal {
 #[derive(Debug, Component, Deref, DerefMut)]
 struct Center(Vec2);
 
-#[derive(Debug, Resource)]
-struct VectorState {
+#[derive(Debug, Component)]
+#[require(Properties)]
+struct Model {
     goals: VecDeque<Goal>,
     path: Vec<(Vec2, Vec2)>,
-    time_elapsed: Duration,
-    unsolvable: bool,
+    centers: EntityHashMap<Center>,
 }
 
-#[derive(Debug, Resource, Clone)]
-pub struct VectorSolverConfig {
-    pub goals_per_frame: usize,
+#[derive(Debug, Component, Default)]
+#[require(Solution)]
+pub struct Properties {
+    pub total_length: f32,
+    pub total_duration: Duration,
+}
+
+#[derive(Debug, Component)]
+pub struct Config {
+    pub goals_per_iteration: usize,
     pub obstacle_offset: f32,
     pub trial_vector_dissipation: f32,
+    pub start_point: Vec2,
+    pub end_point: Vec2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Component)]
+#[component(immutable)]
 pub enum Solution {
-    #[default]
     Pending,
+    #[default]
+    Disabled,
     Ready,
     Unsolvable,
 }
 
-#[derive(Debug, Resource, Default)]
-pub struct VectorSolverProperties {
-    pub solved: Solution,
-    pub path_length: f32,
-    pub time_to_solve: Duration,
-}
-
-#[derive(Debug, Resource, Default, PartialEq, Eq, Clone, Copy)]
-pub struct RunState(bool);
-
 pub struct VectorSolverPlugin;
 pub struct VectorSolverViewPlugin;
+
+#[derive(Debug, Resource, Default)]
+pub struct DrawModel;
 
 #[derive(Debug, Default, Reflect, GizmoConfigGroup)]
 struct OptimizedPathGizmoGroup;
 
-impl RunState {
-    pub const RUNNING: Self = Self(true);
-    pub const IDLE: Self = Self(false);
-}
-
-impl Default for VectorSolverConfig {
-    fn default() -> Self {
-        Self {
-            goals_per_frame: 1,
-            obstacle_offset: 0.1,
-            trial_vector_dissipation: 0.0,
-        }
-    }
-}
-
 impl Plugin for VectorSolverPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RunState>()
-            .init_resource::<VectorSolverConfig>()
-            .init_resource::<VectorSolverProperties>()
-            .add_systems(PreStartup, combine_obstacles)
+        app.add_systems(PreStartup, combine_obstacles)
             .add_systems(
                 Update,
-                reset_solver.before(solve).run_if(
+                reset_solvers.run_if(
                     any_match_filter::<(Changed<Transform>, With<Obstacle>)>
-                        .or(resource_changed::<StartPoint>)
-                        .or(resource_changed::<EndPoint>)
-                        .or(resource_changed::<VectorSolverConfig>),
+                        .or(any_match_filter::<Changed<Config>>),
                 ),
             )
-            .add_systems(
-                Update,
-                solve.run_if(
-                    resource_exists_and_equals(RunState::RUNNING)
-                        .and(resource_exists_and_changed::<VectorState>),
-                ),
-            )
-            .add_systems(
-                Update,
-                sync_properties.run_if(resource_exists_and_changed::<VectorState>),
-            );
+            .add_systems(Update, spawn_solvers.after_ignore_deferred(reset_solvers))
+            .add_systems(Update, solve_many);
     }
 }
 
 impl Plugin for VectorSolverViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_gizmo_group::<OptimizedPathGizmoGroup>()
+            .init_resource::<DrawModel>()
             .add_systems(Startup, config_gizmos)
-            .add_systems(Update, draw_state);
+            .add_systems(Update, draw_state.run_if(resource_exists::<DrawModel>));
     }
 }
 
@@ -117,25 +95,6 @@ impl Goal {
         Self {
             origin,
             destination,
-        }
-    }
-}
-
-impl VectorState {
-    fn reset(&mut self, start_goal: Goal) {
-        self.goals.clear();
-        self.goals.push_back(start_goal);
-        self.path.clear();
-        self.time_elapsed = Duration::ZERO;
-        self.unsolvable = false;
-    }
-
-    fn new(start_goal: Goal) -> Self {
-        Self {
-            path: vec![],
-            goals: VecDeque::from([start_goal]),
-            time_elapsed: Duration::ZERO,
-            unsolvable: false,
         }
     }
 }
@@ -150,95 +109,115 @@ fn config_gizmos(mut store: ResMut<GizmoConfigStore>) {
 }
 
 fn draw_state(
-    state: If<Res<VectorState>>,
-    obstacles: Query<&Center>,
+    models: Query<Ref<Model>>,
     mut gizmos: Gizmos,
     mut redraw: MessageWriter<RequestRedraw>,
 ) {
-    if state.is_changed() {
+    if models.iter().any(|it| it.is_changed()) {
         redraw.write(RequestRedraw);
     }
 
-    for &(from, to) in &state.path {
-        gizmos.line_2d(from, to, Srgba::RED);
-    }
+    for model in models {
+        for &(from, to) in &model.path {
+            gizmos.line_2d(from, to, Srgba::RED);
+        }
 
-    for goal in &state.goals {
-        gizmos.line_2d(goal.origin, goal.destination, Srgba::GREEN);
-    }
+        for goal in &model.goals {
+            gizmos.line_2d(goal.origin, goal.destination, Srgba::GREEN);
+            gizmos.cross_2d(goal.origin, 0.5, Srgba::GREEN.with_blue(0.5));
+        }
 
-    for center in obstacles {
-        gizmos.circle_2d(
-            **center,
-            0.5,
-            Srgba::RED.mix(&Srgba::BLUE, 0.5).lighter(0.3),
-        );
-    }
-}
-
-fn reset_solver(
-    mut state: Option<ResMut<VectorState>>,
-    mut properties: ResMut<VectorSolverProperties>,
-    start: Res<StartPoint>,
-    end: Res<EndPoint>,
-    obstacles: Query<(Entity, Option<&mut Center>, &Transform), With<Obstacle>>,
-    mut commands: Commands,
-) {
-    let main_goal = Goal::new(**start, **end);
-    if let Some(state) = state.as_mut() {
-        state.reset(main_goal);
-    } else {
-        commands.insert_resource(VectorState::new(main_goal));
-    }
-
-    for (id, center, transform) in obstacles {
-        match center {
-            None => {
-                commands
-                    .entity(id)
-                    .insert(Center(transform.translation.xy()));
-            }
-            Some(mut center) => **center = transform.translation.xy(),
+        for (_, center) in &model.centers {
+            gizmos.circle_2d(
+                **center,
+                0.5,
+                Srgba::RED.mix(&Srgba::BLUE, 0.5).lighter(0.3),
+            );
         }
     }
-
-    properties.time_to_solve = Duration::ZERO;
 }
 
-fn sync_properties(state: Res<VectorState>, mut properties: ResMut<VectorSolverProperties>) {
-    properties.solved = match (state.goals.len(), state.unsolvable) {
-        (_, true) => Solution::Unsolvable,
-        (0, false) => Solution::Ready,
-        (_, false) => Solution::Pending,
-    };
-    properties.path_length = state.path.iter().map(|(from, to)| from.distance(*to)).sum();
-    properties.time_to_solve += state.time_elapsed;
+fn spawn_solvers(configs: Populated<(Entity, &Config), Added<Config>>, mut commands: Commands) {
+    for (id, config) in configs {
+        let main_goal = Goal::new(config.start_point, config.end_point);
+
+        commands.entity(id).insert(Model {
+            goals: VecDeque::from([main_goal]),
+            path: vec![],
+            centers: EntityHashMap::new(),
+        });
+    }
+}
+
+fn reset_solvers(
+    models: Query<(Entity, &mut Model, &mut Properties, Ref<Config>)>,
+    obstacles: Query<(), (Changed<Transform>, With<Obstacle>)>,
+    mut commands: Commands,
+) {
+    let any_obstacle_changed = !obstacles.is_empty();
+
+    for (id, mut model, mut properties, config) in models {
+        if !any_obstacle_changed && !config.is_changed() {
+            continue;
+        }
+
+        let main_goal = Goal::new(config.start_point, config.end_point);
+
+        model.goals.clear();
+        model.goals.push_back(main_goal);
+        model.path.clear();
+        model.centers.clear();
+
+        properties.total_length = 0.0;
+        properties.total_duration = Duration::ZERO;
+
+        commands.entity(id).insert(Solution::Disabled);
+    }
 }
 
 fn combine_vec((acc, count): (Vec2, u32), next: Vec2) -> (Vec2, u32) {
     (acc + next, count + 1)
 }
 
+enum GoalResolution {
+    Failure,
+    DegradedGoal,
+    Success {
+        intermediate_goal: Vec2,
+        next_center: Vec2,
+        obstacle_id: Entity,
+    },
+}
+
 fn solve_single_goal(
-    origin: Vec2,
-    destination: Vec2,
-    obstacles: &mut Query<(&Transform, &Obstacle, &Aabb, &mut Center)>,
+    Goal {
+        origin,
+        destination,
+    }: Goal,
+    obstacles: &Query<(Entity, &Transform, &Obstacle, &Aabb)>,
     obstacle_offset: f32,
     dissipation: f32,
-) -> Option<Receiver<Option<Vec2>>> {
-    let direction = Dir2::new(destination - origin).ok()?;
+    centers: &EntityHashMap<Center>,
+) -> impl IntoIterator<Item = GoalResolution> + use<> {
+    let mut result = SmallVec::<[_; 1]>::new();
+    let direction = match Dir2::new(destination - origin) {
+        Ok(x) => x,
+        Err(_) => {
+            result.push(GoalResolution::DegradedGoal);
+            return result;
+        }
+    };
     let cast = RayCast2d::new(origin, direction, origin.distance(destination));
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    obstacles.par_iter_mut().for_each_init(
-        move || tx.clone(),
-        move |tx, (transform, obstacle, aabb, mut center)| {
+    obstacles
+        .iter()
+        .for_each(|(id, transform, obstacle, aabb)| {
             let isometry = Isometry2d::new(
                 transform.translation.xy(),
                 transform.rotation.to_euler(EulerRot::ZYZ).0.into(),
             );
             if obstacle.contains(origin, isometry) || obstacle.contains(destination, isometry) {
-                _ = tx.send(None);
+                result.push(GoalResolution::Failure);
                 return;
             }
             let aabb = Aabb2d::new(aabb.center.xy(), aabb.half_extents.xy())
@@ -256,14 +235,17 @@ fn solve_single_goal(
             }
 
             let median = sum / cnt as f32;
-            let (center, direction) = match Dir2::new(median - **center) {
+            let center = centers
+                .get(&id)
+                .map_or(transform.translation.xy(), |it| it.0);
+            let (center, next_center, direction) = match Dir2::new(median - center) {
                 Ok(direction) => {
-                    let next_center = median.lerp(**center, dissipation);
-                    (std::mem::replace(&mut **center, next_center), direction)
+                    let next_center = median.lerp(center, dissipation);
+                    (center, next_center, direction)
                 }
                 _ => {
-                    **center = transform.translation.xy();
-                    (**center, Dir2::new(median - **center).unwrap())
+                    let center = transform.translation.xy();
+                    (center, center, Dir2::new(median - center).unwrap())
                 }
             };
             let cast = RayCast2d::new(center, direction, f32::INFINITY);
@@ -275,64 +257,114 @@ fn solve_single_goal(
 
             if let Some(hit) = local_intersection {
                 let outside = hit.segment.scaled_direction().perp_dot(direction.as_vec2());
-                _ = tx.send(Some(
-                    hit.point + obstacle_offset * outside.signum() * direction,
-                ))
+                result.push(GoalResolution::Success {
+                    intermediate_goal: hit.point + obstacle_offset * outside.signum() * direction,
+                    next_center,
+                    obstacle_id: id,
+                })
             }
-        },
-    );
+        });
 
-    Some(rx)
+    result
 }
 
-fn solve(
-    mut state: ResMut<VectorState>,
-    mut obstacles: Query<(&Transform, &Obstacle, &Aabb, &mut Center)>,
-    config: Res<VectorSolverConfig>,
+fn solve_many(
+    mut models: Query<(Entity, &mut Model, &mut Properties, &Config, &Solution)>,
+    obstacles: Query<(Entity, &Transform, &Obstacle, &Aabb)>,
+    mut commands: Commands,
 ) {
-    if state.goals.is_empty() || state.unsolvable {
-        return;
+    #[repr(packed)]
+    struct PropagateSolution {
+        on: u64,
+        value: Solution
     }
-    let now = Instant::now();
-    let to_take = state.goals.len().min(config.goals_per_frame);
-    let range = state.goals.len() - to_take..;
-    let to_process = state.goals.drain(range).collect::<Vec<_>>();
-    'goals: for goal in to_process.into_iter().rev() {
-        let Some(rx) = solve_single_goal(
-            goal.origin,
-            goal.destination,
-            &mut obstacles,
-            config.obstacle_offset,
-            config.trial_vector_dissipation,
-        ) else {
-            continue;
-        };
+    const { assert!(size_of::<PropagateSolution>() == 9) };
+    
+    let (tx, rx) = std::sync::mpsc::channel();
+    models
+        .par_iter_mut()
+        .batching_strategy(BatchingStrategy::new().batches_per_thread(50))
+        .for_each_init(
+            || tx.clone(),
+            |tx, (id, mut model, mut properties, config, solution)| {
+                match solution {
+                    Solution::Unsolvable => return,
+                    Solution::Ready => return,
+                    Solution::Pending if model.goals.is_empty() => {
+                        _ = tx.send(PropagateSolution { on: id.to_bits(), value: Solution::Ready });
+                        return;
+                    }
+                    Solution::Pending => {}
+                    Solution::Disabled => return,
+                }
 
-        let mut any_broken = false;
-        let intersection = 'receives: loop {
-            match rx.recv() {
-                Ok(Some(x)) => break 'receives x,
-                // Point end up inside some obstacle or resulting line will intersect obstacle
-                Ok(None) => {
-                    any_broken = true;
-                    continue 'receives;
+                let now = Instant::now();
+                let to_take = model.goals.len().min(config.goals_per_iteration);
+                let range = model.goals.len() - to_take..;
+                let to_process = model.goals.drain(range).collect::<SmallVec<[_; 2]>>();
+
+                'goals: for goal in to_process.into_iter().rev() {
+                    let container = solve_single_goal(
+                        goal,
+                        &obstacles,
+                        config.obstacle_offset,
+                        config.trial_vector_dissipation,
+                        &model.centers,
+                    );
+                    let mut rx = container.into_iter();
+
+                    let mut any_broken = false;
+                    let intersection = 'receives: loop {
+                        match rx.next() {
+                            Some(GoalResolution::Failure) => {
+                                // point end up inside some obstacle or resulting line will intersect obstacle
+                                any_broken = true;
+                                continue 'receives;
+                            }
+                            Some(GoalResolution::DegradedGoal) => {
+                                // origin and destination actually are the same points now
+                                // we can safely skip them
+                                continue 'goals;
+                            }
+                            Some(GoalResolution::Success {
+                                intermediate_goal,
+                                next_center,
+                                obstacle_id,
+                            }) => {
+                                // split old goal into two and update obstacle's center
+                                model.centers.insert(obstacle_id, Center(next_center));
+                                break 'receives intermediate_goal;
+                            }
+                            None if any_broken => {
+                                _ = tx.send(PropagateSolution { on: id.to_bits(), value: Solution::Unsolvable });
+                                return;
+                            }
+                            None => {
+                                let length = goal.origin.distance(goal.destination);
+                                model.path.push((goal.origin, goal.destination));
+                                properties.total_length += length;
+                                continue 'goals;
+                            }
+                        }
+                    };
+
+                    model.goals.push_back(Goal {
+                        origin: goal.origin,
+                        destination: intersection,
+                    });
+                    model.goals.push_back(Goal {
+                        origin: intersection,
+                        destination: goal.destination,
+                    });
                 }
-                Err(_) if any_broken => {
-                    state.unsolvable = true;
-                    return;
-                }
-                Err(_) => {
-                    state.path.push((goal.origin, goal.destination));
-                    continue 'goals;
-                }
-            }
-        };
-        state.goals.push_back(Goal::new(goal.origin, intersection));
-        state
-            .goals
-            .push_back(Goal::new(intersection, goal.destination));
+                properties.total_duration += now.elapsed();
+            },
+        );
+    drop(tx);
+
+    for propagation in rx {
+        commands.entity(Entity::from_bits(propagation.on)).insert(propagation.value);
     }
-    state.time_elapsed = now.elapsed();
 }
 
 fn combine_obstacles(world: &mut World) {

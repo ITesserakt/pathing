@@ -1,7 +1,4 @@
-use std::{
-    io::{Write, stdout},
-    ops::DerefMut,
-};
+use std::{io::Write, time::Duration};
 
 use bevy::{
     camera::primitives::Aabb,
@@ -11,7 +8,7 @@ use bevy::{
 use image::{ImageBuffer, Rgba, codecs::png::PngEncoder};
 use pathing::{
     domain::{EndPoint, Obstacle, SearchArea, StartPoint},
-    vector::{RunState, VectorSolverConfig, VectorSolverProperties},
+    vector,
 };
 use serde::Serialize;
 
@@ -19,35 +16,17 @@ use crate::config::{HyperHeadlessArgs, ImageHeadlessArgs, MovablePoint};
 
 pub struct HyperHeadlessPlugin(pub HyperHeadlessArgs);
 
-#[derive(Debug, Resource)]
-struct Timeout(Timer);
-
-impl std::ops::DerefMut for Timeout {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl std::ops::Deref for Timeout {
-    type Target = Timer;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
 #[derive(Debug, Event)]
 enum DumpEvent {
-    OnTimeout,
-    OnResult { solved: bool, length: f32 },
+    OnTimeout { solver_id: Entity },
+    OnResult { solver_id: Entity },
 }
 
-#[derive(Debug)]
-enum Solution {
-    OutOfTime,
-    Unsolvable,
-    Ready { length: f32 },
-}
+#[derive(Debug, Resource)]
+struct Timeout(Duration);
+#[derive(Debug, Component, Deref)]
+#[component(immutable)]
+struct Position(UVec2);
 
 struct Output(Box<dyn Write>);
 struct OutputTexture {
@@ -60,88 +39,146 @@ pub struct ImageHeadlessPlugin(pub ImageHeadlessArgs);
 
 impl Plugin for ImageHeadlessPlugin {
     fn build(&self, app: &mut App) {
+        if self.0.output.is_file() {
+            std::fs::remove_file(self.0.output.filename()).expect("Unable to clear output");
+        }
         let output = self.0.output.clone().into_writer().unwrap();
-        let initial_config = VectorSolverConfig {
-            goals_per_frame: self.0.goals_per_frame,
-            obstacle_offset: self.0.obstacle_offset,
-            trial_vector_dissipation: self.0.trial_vector_dissipation,
-        };
+        let goals_per_iteration = self.0.goals_per_frame;
+        let obstacle_offset = self.0.obstacle_offset;
+        let trial_vector_dissipation = self.0.trial_vector_dissipation;
+        let point_to_move = self.0.point_to_move;
         let density = self.0.density;
 
         app.insert_non_send_resource(Output(Box::new(output)))
-            .insert_resource(Timeout(Timer::new(self.0.timeout, TimerMode::Once)))
-            .add_systems(Startup, enable_solver)
+            .insert_resource(Timeout(self.0.timeout))
             .add_systems(Startup, init_search_area)
             .add_systems(PostStartup, move |world: &mut World| {
-                world.insert_resource(initial_config.clone());
-                world.resource_scope(|w, area: Mut<SearchArea>| {
-                    let iter = PointIter::new(Rect::from_corners(area.min, area.max), density);
-                    let width = iter.k;
-                    w.insert_non_send_resource(OutputTexture {
-                        heatmap: libheatmap::heatmap::Heatmap::new(width, iter.n / width),
-                        width,
-                        height: iter.n / width,
-                    });
-                    w.insert_resource(iter);
+                let start = **world.resource::<StartPoint>();
+                let end = **world.resource::<EndPoint>();
+                let iter = world.resource_scope(|_, area: Mut<SearchArea>| {
+                    PointIter::new(
+                        Rect::from_corners(area.min, area.max).inflate(10.0),
+                        density,
+                    )
+                });
+                let width = iter.k;
+                let height = (iter.n + iter.k - 1) / iter.k;
+
+                world.spawn_batch(iter.map(|(wpos, ipos)| {
+                    (
+                        vector::Config {
+                            goals_per_iteration,
+                            obstacle_offset,
+                            trial_vector_dissipation,
+                            start_point: match point_to_move {
+                                MovablePoint::Start => wpos,
+                                MovablePoint::End => start,
+                            },
+                            end_point: match point_to_move {
+                                MovablePoint::Start => end,
+                                MovablePoint::End => wpos,
+                            },
+                        },
+                        Position(uvec2(ipos.x, height - ipos.y + 1)),
+                        vector::Solution::Pending,
+                    )
+                }));
+
+                world.insert_non_send_resource(OutputTexture {
+                    heatmap: libheatmap::heatmap::Heatmap::new(width, height),
+                    width,
+                    height,
                 });
             })
-            .add_systems(Last, tick_timeout)
-            .add_systems(Last, send_dump_on_timeout)
-            .add_systems(Last, send_dump_on_result);
-
-        match self.0.point_to_move {
-            MovablePoint::Start => app.add_observer(save_result_on_dump_in_image::<StartPoint>),
-            MovablePoint::End => app.add_observer(save_result_on_dump_in_image::<EndPoint>),
-        };
+            .add_systems(Last, (solvers_timeout, stop_when_all_completed))
+            .add_observer(send_dump_on_result)
+            .add_observer(save_result_on_dump_in_image);
     }
 }
 
 impl Plugin for HyperHeadlessPlugin {
     fn build(&self, app: &mut App) {
+        if self.0.output.is_file() {
+            std::fs::remove_file(self.0.output.filename()).expect("Unable to clear output");
+        }
         let output = self.0.output.clone().into_writer().unwrap();
 
-        app.init_resource::<ConfigIter>()
-            .insert_resource(Timeout(Timer::new(self.0.timeout, TimerMode::Once)))
-            .insert_non_send_resource(Output(Box::new(output)))
-            .add_systems(Startup, enable_solver)
-            .add_systems(Startup, populate_initial_config)
-            .add_systems(Last, tick_timeout)
-            .add_systems(Last, send_dump_on_timeout)
-            .add_systems(Last, send_dump_on_result)
+        app.insert_non_send_resource(Output(Box::new(output)))
+            .insert_resource(Timeout(self.0.timeout))
+            .add_systems(PostStartup, move |world: &mut World| {
+                let iter = ConfigIter::default();
+                let start = **world.resource::<StartPoint>();
+                let end = **world.resource::<EndPoint>();
+
+                world.spawn_batch(iter.map(|(gpi, of, tvd)| {
+                    (
+                        vector::Config {
+                            goals_per_iteration: gpi,
+                            obstacle_offset: of,
+                            trial_vector_dissipation: tvd,
+                            start_point: start,
+                            end_point: end,
+                        },
+                        vector::Solution::Pending,
+                    )
+                }));
+            })
+            .add_systems(Last, (solvers_timeout, stop_when_all_completed))
+            .add_observer(send_dump_on_result)
             .add_observer(save_result_on_dump_in_file);
     }
 }
 
-fn enable_solver(mut state: ResMut<'_, RunState>) {
-    *state = RunState::RUNNING;
+fn send_dump_on_result(
+    solution: On<Insert, vector::Solution>,
+    solvers: Query<&vector::Solution>,
+    mut commands: Commands,
+) {
+    let Ok(vector::Solution::Ready | vector::Solution::Unsolvable) = solvers.get(solution.entity)
+    else {
+        return;
+    };
+    commands.trigger(DumpEvent::OnResult {
+        solver_id: solution.entity,
+    });
 }
 
-fn populate_initial_config(mut iter: ResMut<ConfigIter>, mut config: ResMut<VectorSolverConfig>) {
-    if let Some(next) = iter.next() {
-        *config = next;
+fn solvers_timeout(
+    solvers: Query<(Entity, &vector::Properties)>,
+    timeout: Res<Timeout>,
+    mut commands: Commands,
+) {
+    for (id, props) in solvers {
+        if props.total_duration > timeout.0 {
+            commands.entity(id).insert(vector::Solution::Disabled);
+            commands.trigger(DumpEvent::OnTimeout { solver_id: id });
+        }
     }
 }
 
-fn tick_timeout(time: Res<Time>, mut timeout: ResMut<Timeout>) {
-    timeout.tick(time.delta());
-}
-
-fn send_dump_on_timeout(timeout: Res<Timeout>, mut commands: Commands) {
-    if timeout.just_finished() {
-        commands.trigger(DumpEvent::OnTimeout);
+fn stop_when_all_completed(
+    solvers: Query<&vector::Solution>,
+    mut app_exit_writer: MessageWriter<AppExit>,
+    mut output: NonSendMut<Output>,
+    output_image: Option<NonSend<OutputTexture>>,
+) -> bevy::ecs::error::Result {
+    if !solvers.is_empty()
+        && !solvers
+            .iter()
+            .all(|it| !matches!(it, vector::Solution::Pending))
+    {
+        return Ok(());
     }
-}
 
-fn send_dump_on_result(props: Res<VectorSolverProperties>, mut commands: Commands) {
-    if matches!(
-        props.solved,
-        pathing::vector::Solution::Ready | pathing::vector::Solution::Unsolvable
-    ) {
-        commands.trigger(DumpEvent::OnResult {
-            solved: props.solved == pathing::vector::Solution::Ready,
-            length: props.path_length,
-        });
+    if let Some(image) = output_image {
+        let buffer = image.heatmap.render_default();
+        let image = ImageBuffer::<Rgba<_>, _>::from_raw(image.width, image.height, &*buffer)
+            .ok_or("Buffer is not large enough")?;
+        image.write_with_encoder(PngEncoder::new(&mut output.0))?;
     }
+
+    app_exit_writer.write(AppExit::Success);
+    Ok(())
 }
 
 fn init_search_area(
@@ -176,7 +213,7 @@ struct ConfigIter {
     progression: (usize, usize, usize),
 }
 
-#[derive(Debug, Resource)]
+#[derive(Debug, Resource, Clone)]
 struct PointIter {
     min: Vec2,
     dv: Vec2,
@@ -206,7 +243,7 @@ impl PointIter {
 }
 
 impl Iterator for PointIter {
-    type Item = Vec2;
+    type Item = (Vec2, UVec2);
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.emitted >= self.n {
@@ -221,7 +258,7 @@ impl Iterator for PointIter {
         }
 
         self.emitted += 1;
-        Some(z)
+        Some((z, self.pos))
     }
 }
 
@@ -230,8 +267,8 @@ impl Default for ConfigIter {
         Self {
             goals_per_frame_range: vec![1, 2, 3],
             obstacle_offsets: (0..)
-                .take(100)
-                .map(|it| it as f32 * (2.0_f32.log10() + 3.0) / 100.0 - 3.0)
+                .take(500)
+                .map(|it| it as f32 * (2.0_f32.log10() + 3.0) / 500.0 - 3.0)
                 .map(|it| 10.0_f32.powf(it))
                 .collect(),
             trial_vector_dissipations: (0..).take(10).map(|it| it as f32 / 10.0).collect(),
@@ -241,7 +278,7 @@ impl Default for ConfigIter {
 }
 
 impl Iterator for ConfigIter {
-    type Item = VectorSolverConfig;
+    type Item = (usize, f32, f32);
 
     fn next(&mut self) -> Option<Self::Item> {
         let tvd = match self
@@ -272,68 +309,49 @@ impl Iterator for ConfigIter {
         };
 
         self.progression.0 += 1;
-        Some(VectorSolverConfig {
-            goals_per_frame: gpf,
-            obstacle_offset: of,
-            trial_vector_dissipation: tvd,
-        })
+        Some((gpf, of, tvd))
     }
 }
 
-fn save_result_on_dump_in_image<T: DerefMut<Target = Vec2> + Resource>(
+fn save_result_on_dump_in_image(
     dump: On<DumpEvent>,
-    mut point_iter: ResMut<PointIter>,
     mut output_image: NonSendMut<OutputTexture>,
-    mut output: NonSendMut<Output>,
-    mut app_exit_writer: MessageWriter<AppExit>,
-    mut timeout: ResMut<Timeout>,
-    mut point: ResMut<T>,
+    solvers: Query<(Entity, &vector::Properties, &vector::Solution, &Position)>,
+    mut commands: Commands,
 ) -> bevy::ecs::error::Result {
-    let pixel_color = match &*dump {
-        DumpEvent::OnTimeout => 0.0,
-        &DumpEvent::OnResult {
-            solved: true,
-            length,
-        } => length,
-        &DumpEvent::OnResult { solved: false, .. } => 0.0,
+    let solver = match &*dump {
+        DumpEvent::OnTimeout { solver_id } => solvers.get(*solver_id),
+        DumpEvent::OnResult { solver_id } => solvers.get(*solver_id),
+    };
+    let Ok((id, props, solution, pos)) = solver else {
+        return Ok(());
     };
 
     let stamp = libheatmap::heatmap::HeatmapStamp::r#gen(1);
-    let y = output_image.height - point_iter.pos.y + 1;
+    let pixel_color = match solution {
+        vector::Solution::Pending => unreachable!(),
+        vector::Solution::Unsolvable => 0.0,
+        vector::Solution::Ready => props.total_length,
+        vector::Solution::Disabled => 0.0,
+    };
     output_image
         .heatmap
-        .add_weighted_point_with_stamp(point_iter.pos.x, y, pixel_color, &stamp);
-
-    if point_iter.emitted % 10 == 0 {
-        print!(
-            "> {:.3}%\t\t\r",
-            point_iter.emitted as f32 / point_iter.n as f32 * 100.0
-        );
-        stdout().flush()?;
-    }
-
-    if let Some(next) = point_iter.next() {
-        **point = next;
-        timeout.reset();
-    } else {
-        let buffer = output_image.heatmap.render_default();
-        let image =
-            ImageBuffer::<Rgba<_>, _>::from_raw(output_image.width, output_image.height, &*buffer)
-                .ok_or("Corrupted image buffer")?;
-        image.write_with_encoder(PngEncoder::new(&mut output.0))?;
-        app_exit_writer.write(AppExit::Success);
-    }
+        .add_weighted_point_with_stamp(pos.x, pos.y, pixel_color, &stamp);
+    commands.entity(id).despawn();
 
     Ok(())
 }
 
 fn save_result_on_dump_in_file(
     dump: On<DumpEvent>,
+    solvers: Query<(
+        Entity,
+        &vector::Properties,
+        &vector::Config,
+        &vector::Solution,
+    )>,
     mut output: NonSendMut<Output>,
-    mut config_iter: ResMut<ConfigIter>,
-    mut config: ResMut<VectorSolverConfig>,
-    mut app_exit_writer: MessageWriter<AppExit>,
-    mut timeout: ResMut<Timeout>,
+    mut commands: Commands,
 ) -> bevy::ecs::error::Result {
     #[derive(Debug, Serialize)]
     struct Entry {
@@ -344,40 +362,36 @@ fn save_result_on_dump_in_file(
         length: Option<f32>,
     }
 
-    let solution = match &*dump {
-        DumpEvent::OnTimeout => Solution::OutOfTime,
-        &DumpEvent::OnResult {
-            solved: true,
-            length,
-            ..
-        } => Solution::Ready { length },
-        &DumpEvent::OnResult { solved: false, .. } => Solution::Unsolvable,
+    let solver = match &*dump {
+        DumpEvent::OnTimeout { solver_id } => solvers.get(*solver_id),
+        DumpEvent::OnResult { solver_id } => solvers.get(*solver_id),
+    };
+    let Ok((id, props, config, solution)) = solver else {
+        return Ok(());
+    };
+
+    let (elapsed, length) = match solution {
+        vector::Solution::Pending => unreachable!(),
+        vector::Solution::Unsolvable => (Some(props.total_duration.as_nanos()), None),
+        vector::Solution::Ready => (
+            Some(props.total_duration.as_nanos()),
+            Some(props.total_length),
+        ),
+        vector::Solution::Disabled => (None, None),
     };
 
     serde_json::to_writer(
         &mut output.0,
         &Entry {
-            goals_per_iteration: config.goals_per_frame,
+            goals_per_iteration: config.goals_per_iteration,
             obstacle_offset: config.obstacle_offset,
             trial_vector_dissipation: config.trial_vector_dissipation,
-            elapsed: match solution {
-                Solution::OutOfTime => None,
-                _ => Some(timeout.elapsed().as_nanos()),
-            },
-            length: match solution {
-                Solution::Ready { length, .. } => Some(length),
-                _ => None,
-            },
+            elapsed,
+            length,
         },
     )?;
     writeln!(&mut output.0)?;
-
-    if let Some(next) = config_iter.next() {
-        *config = next;
-        timeout.reset();
-    } else {
-        app_exit_writer.write(AppExit::Success);
-    }
+    commands.entity(id).despawn();
 
     Ok(())
 }

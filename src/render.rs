@@ -12,8 +12,8 @@ use bevy::{
     math::bounding::{Aabb2d, BoundingVolume},
     prelude::*,
 };
-use pathing::vector::{VectorSolverConfig, VectorSolverProperties, Solution};
-use pathing::domain::{EndPoint, Obstacle, StartPoint, SearchArea};
+use pathing::domain::{EndPoint, Obstacle, SearchArea, StartPoint};
+use pathing::vector::{self, Solution};
 use std::fmt::Write;
 use std::time::Duration;
 
@@ -77,6 +77,11 @@ impl Plugin for ViewerPlugin {
                     set_default_font,
                 ),
             )
+            .add_systems(
+                PreUpdate,
+                update_config
+                    .run_if(resource_changed::<StartPoint>.or(resource_changed::<EndPoint>)),
+            )
             .add_systems(Last, apply_zoom)
             .add_systems(
                 Update,
@@ -97,26 +102,25 @@ impl Plugin for ViewerPlugin {
                         _ = write!(buf, "{:.2}", v.y);
                     }),
                     update_endpoint,
-                    update_properties::<DistanceOutMonitor, &mut Text>(|p, mut output| {
+                    update_properties::<DistanceOutMonitor, &mut Text>(|p, _, mut output| {
                         output.0.clear();
-                        _ = write!(output.0, "{:.2}", p.path_length)
-                    })
-                    .run_if(resource_changed::<VectorSolverProperties>),
+                        _ = write!(output.0, "{:.2}", p.total_length)
+                    }),
                     update_properties::<SolvedOutMonitor, (&mut Text, &mut TextColor)>(
-                        |p, (mut output, mut color)| {
+                        |_, s, (mut output, mut color)| {
                             output.0.clear();
-                            let (t, c) = match p.solved {
+                            let (t, c) = match s {
                                 Solution::Pending => ("???", Color::WHITE),
                                 Solution::Ready => ("yes", Srgba::GREEN.into()),
                                 Solution::Unsolvable => ("no", Srgba::RED.into()),
+                                Solution::Disabled => ("???", Color::WHITE.darker(0.3))
                             };
                             output.clear();
                             output.push_str(t);
                             color.0 = c;
                         },
-                    )
-                    .run_if(resource_changed::<VectorSolverProperties>),
-                    update_properties::<SolutionTimeOutMonitor, &mut Text>(|p, mut output| {
+                    ),
+                    update_properties::<SolutionTimeOutMonitor, &mut Text>(|p, _, mut output| {
                         fn pick_appropriate_suffix(dur: Duration) -> (f32, &'static str) {
                             if dur < Duration::from_secs(1) {
                                 (dur.as_secs_f32() * 1000.0, "ms")
@@ -130,10 +134,9 @@ impl Plugin for ViewerPlugin {
                         }
 
                         output.0.clear();
-                        let (value, suffix) = pick_appropriate_suffix(p.time_to_solve);
+                        let (value, suffix) = pick_appropriate_suffix(p.total_duration);
                         _ = write!(output.0, "{:.2}{}", value, suffix)
-                    })
-                    .run_if(resource_changed::<VectorSolverProperties>),
+                    }),
                 ),
             )
             .add_observer(highlight_obstacle)
@@ -151,7 +154,7 @@ pub struct NoDefaultFont;
 fn set_default_font(
     texts: Query<&mut TextFont, (With<Text>, Added<TextFont>, Without<NoDefaultFont>)>,
     asset_server: Res<AssetServer>,
-) { 
+) {
     let font = load_embedded_asset!(&*asset_server, "../assets/Comic Sans MS.ttf");
     for mut text_font in texts {
         text_font.font = font.clone();
@@ -179,6 +182,15 @@ fn update_search_area(
                 .transformed_by(isometry.translation, isometry.rotation);
             acc.merge(&aabb2d)
         });
+}
+
+fn update_config(
+    start: Res<StartPoint>,
+    end: Res<EndPoint>,
+    mut config: Single<&mut vector::Config>,
+) {
+    config.start_point = **start;
+    config.end_point = **end;
 }
 
 fn highlight_obstacle(
@@ -211,6 +223,9 @@ fn apply_zoom(
     };
     let scale = search_area.half_size() / (camera_corner.xy() - camera_center.xy())
         * global_transform.scale().xy();
+    if !scale.is_finite() {
+        return;
+    }
 
     transform.scale = Vec2::splat(scale.max_element()).extend(1.0);
     transform.translation = search_area.center().extend(0.0);
@@ -349,9 +364,15 @@ fn update_coords<T: Component>(
 }
 
 fn update_properties<T: Component, V: QueryData>(
-    mut fmt: impl FnMut(&VectorSolverProperties, V::Item<'_, '_>),
-) -> impl FnMut(Single<V, With<T>>, Res<VectorSolverProperties>) {
-    move |output, props| fmt(&*props, output.into_inner())
+    mut fmt: impl FnMut(&vector::Properties, &vector::Solution, V::Item<'_, '_>),
+) -> impl FnMut(
+    Single<V, With<T>>,
+    Single<
+        (&vector::Properties, &vector::Solution),
+        Or<(Changed<vector::Properties>, Changed<vector::Solution>)>,
+    >,
+) {
+    move |output, props| fmt(props.0, props.1, output.into_inner())
 }
 
 fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
@@ -362,6 +383,14 @@ fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
     };
     config.line.joints = GizmoLineJoint::Bevel;
     commands.spawn(Camera2d);
+
+    commands.spawn(vector::Config {
+        goals_per_iteration: 1,
+        obstacle_offset: 0.1,
+        trial_vector_dissipation: 0.0,
+        start_point: Vec2::ZERO,
+        end_point: Vec2::ZERO,
+    });
 
     commands.spawn((
         Node {
@@ -433,8 +462,8 @@ fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
                         ),
                         observe(
                             |on_change: On<ValueChange<f32>>,
-                             mut config: ResMut<VectorSolverConfig>| {
-                                config.goals_per_frame = on_change.value as usize;
+                             mut config: Single<&mut vector::Config>| {
+                                config.goals_per_iteration = on_change.value as usize;
                             }
                         ),
                         observe(slider_self_update)
@@ -451,7 +480,7 @@ fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
                         ),
                         observe(
                             |on_change: On<ValueChange<f32>>,
-                             mut config: ResMut<VectorSolverConfig>| {
+                             mut config: Single<&mut vector::Config>| {
                                 config.obstacle_offset = on_change.value;
                             }
                         ),
@@ -469,7 +498,7 @@ fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
                         ),
                         observe(
                             |on_change: On<ValueChange<f32>>,
-                             mut config: ResMut<VectorSolverConfig>| {
+                             mut config: Single<&mut vector::Config>| {
                                 config.trial_vector_dissipation = on_change.value;
                             }
                         ),

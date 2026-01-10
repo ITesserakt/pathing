@@ -80,8 +80,12 @@ fn launch_hyper_headless_mode(
     app: &mut App,
     args: HyperHeadlessArgs,
 ) -> Result<AppExit, anyhow::Error> {
+    let mut task_pool_options = TaskPoolOptions::default();
+    task_pool_options.io.max_threads = 1;
+    task_pool_options.async_compute.max_threads = 1;
+
     Ok(app
-        .add_plugins(MinimalPlugins)
+        .add_plugins(MinimalPlugins.set(TaskPoolPlugin { task_pool_options }))
         .add_plugins(VectorSolverPlugin)
         .add_plugins(HyperHeadlessPlugin(args))
         .run())
@@ -91,8 +95,12 @@ fn launch_image_headless_mode(
     app: &mut App,
     args: ImageHeadlessArgs,
 ) -> Result<AppExit, anyhow::Error> {
+    let mut task_pool_options = TaskPoolOptions::default();
+    task_pool_options.io.max_threads = 1;
+    task_pool_options.async_compute.max_threads = 1;
+
     Ok(app
-        .add_plugins(MinimalPlugins)
+        .add_plugins(MinimalPlugins.set(TaskPoolPlugin { task_pool_options }))
         .add_plugins(VectorSolverPlugin)
         .add_plugins(ImageHeadlessPlugin(args))
         .run())
