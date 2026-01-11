@@ -35,8 +35,10 @@ pub struct ImageHeadlessArgs {
     pub output: FileOrStdout,
     #[arg(default_value = "start")]
     pub point_to_move: MovablePoint,
-    #[arg(default_value_t = 10_000)]
-    pub density: u32,
+    #[arg(default_value_t = 100)]
+    pub width: u32,
+    #[arg(default_value_t = 100)]
+    pub height: u32,
 }
 
 #[derive(Debug, Args)]

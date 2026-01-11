@@ -3,13 +3,13 @@ use crate::utils::point_segment_distance_2d;
 use bevy::camera::primitives::Aabb;
 use bevy::ecs::batching::BatchingStrategy;
 use bevy::ecs::entity::EntityHashMap;
+use bevy::math::FloatOrd;
 use bevy::math::bounding::{Aabb2d, BoundingVolume, RayCast2d};
 use bevy::prelude::*;
 use bevy::window::RequestRedraw;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
-use ordered_float::OrderedFloat;
 use smallvec::SmallVec;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -252,7 +252,7 @@ fn solve_single_goal(
             let local_intersection = obstacle.ray_intersection(isometry, &cast).min_by_key(|it| {
                 let original_cast_segment = Segment2d::new(origin, destination);
                 let distance = point_segment_distance_2d(it.point, original_cast_segment);
-                OrderedFloat(distance)
+                FloatOrd(distance)
             });
 
             if let Some(hit) = local_intersection {
@@ -276,10 +276,10 @@ fn solve_many(
     #[repr(packed)]
     struct PropagateSolution {
         on: u64,
-        value: Solution
+        value: Solution,
     }
     const { assert!(size_of::<PropagateSolution>() == 9) };
-    
+
     let (tx, rx) = std::sync::mpsc::channel();
     models
         .par_iter_mut()
@@ -291,7 +291,10 @@ fn solve_many(
                     Solution::Unsolvable => return,
                     Solution::Ready => return,
                     Solution::Pending if model.goals.is_empty() => {
-                        _ = tx.send(PropagateSolution { on: id.to_bits(), value: Solution::Ready });
+                        _ = tx.send(PropagateSolution {
+                            on: id.to_bits(),
+                            value: Solution::Ready,
+                        });
                         return;
                     }
                     Solution::Pending => {}
@@ -336,7 +339,10 @@ fn solve_many(
                                 break 'receives intermediate_goal;
                             }
                             None if any_broken => {
-                                _ = tx.send(PropagateSolution { on: id.to_bits(), value: Solution::Unsolvable });
+                                _ = tx.send(PropagateSolution {
+                                    on: id.to_bits(),
+                                    value: Solution::Unsolvable,
+                                });
                                 return;
                             }
                             None => {
@@ -363,7 +369,9 @@ fn solve_many(
     drop(tx);
 
     for propagation in rx {
-        commands.entity(Entity::from_bits(propagation.on)).insert(propagation.value);
+        commands
+            .entity(Entity::from_bits(propagation.on))
+            .insert(propagation.value);
     }
 }
 

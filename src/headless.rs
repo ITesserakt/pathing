@@ -5,7 +5,8 @@ use bevy::{
     math::bounding::{Aabb2d, BoundingVolume},
     prelude::*,
 };
-use image::{ImageBuffer, Rgba, codecs::png::PngEncoder};
+use colorschemes::ColorScheme;
+use image::{ImageBuffer, Rgba, RgbaImage, codecs::png::PngEncoder};
 use pathing::{
     domain::{EndPoint, Obstacle, SearchArea, StartPoint},
     vector,
@@ -29,11 +30,17 @@ struct Timeout(Duration);
 struct Position(UVec2);
 
 struct Output(Box<dyn Write>);
+
+#[derive(Debug, Resource)]
 struct OutputTexture {
-    heatmap: libheatmap::heatmap::Heatmap,
-    width: u32,
-    height: u32,
+    data: Vec<f32>,
+    maximum: f32,
+    minimum: f32,
+    size: UVec2,
 }
+
+#[derive(Debug, Resource, Deref)]
+struct OutputColorscheme(ColorScheme<Srgba>);
 
 pub struct ImageHeadlessPlugin(pub ImageHeadlessArgs);
 
@@ -47,22 +54,31 @@ impl Plugin for ImageHeadlessPlugin {
         let obstacle_offset = self.0.obstacle_offset;
         let trial_vector_dissipation = self.0.trial_vector_dissipation;
         let point_to_move = self.0.point_to_move;
-        let density = self.0.density;
+        let size = uvec2(self.0.width, self.0.height);
 
         app.insert_non_send_resource(Output(Box::new(output)))
             .insert_resource(Timeout(self.0.timeout))
+            .insert_resource(OutputColorscheme(ColorScheme::spectral_discrete()))
             .add_systems(Startup, init_search_area)
             .add_systems(PostStartup, move |world: &mut World| {
                 let start = **world.resource::<StartPoint>();
                 let end = **world.resource::<EndPoint>();
                 let iter = world.resource_scope(|_, area: Mut<SearchArea>| {
-                    PointIter::new(
-                        Rect::from_corners(area.min, area.max).inflate(10.0),
-                        density,
-                    )
+                    let interval_x = Interval::new(area.min.x, area.max.x).unwrap();
+                    let interval_y = Interval::new(area.min.y, area.max.y).unwrap();
+
+                    interval_x
+                        .spaced_points(size.x as usize)
+                        .unwrap()
+                        .enumerate()
+                        .flat_map(move |(i, x)| {
+                            interval_y
+                                .spaced_points(size.y as usize)
+                                .unwrap()
+                                .enumerate()
+                                .map(move |(j, y)| (vec2(x, y), uvec2(i as u32, j as u32)))
+                        })
                 });
-                let width = iter.k;
-                let height = (iter.n + iter.k - 1) / iter.k;
 
                 world.spawn_batch(iter.map(|(wpos, ipos)| {
                     (
@@ -79,15 +95,16 @@ impl Plugin for ImageHeadlessPlugin {
                                 MovablePoint::End => wpos,
                             },
                         },
-                        Position(uvec2(ipos.x, height - ipos.y + 1)),
+                        Position(ipos),
                         vector::Solution::Pending,
                     )
                 }));
 
-                world.insert_non_send_resource(OutputTexture {
-                    heatmap: libheatmap::heatmap::Heatmap::new(width, height),
-                    width,
-                    height,
+                world.insert_resource(OutputTexture {
+                    size: size,
+                    data: vec![0.0; size.x as usize * size.y as usize],
+                    maximum: f32::NEG_INFINITY,
+                    minimum: f32::INFINITY,
                 });
             })
             .add_systems(Last, (solvers_timeout, stop_when_all_completed))
@@ -129,6 +146,37 @@ impl Plugin for HyperHeadlessPlugin {
     }
 }
 
+impl OutputTexture {
+    #[inline]
+    fn add_point(&mut self, at: UVec2, weight: f32) {
+        self.maximum = self.maximum.max(weight);
+        self.minimum = self.minimum.min(weight);
+        self.data[at.y as usize * self.size.x as usize + at.x as usize] = weight;
+    }
+
+    #[inline]
+    fn render_to_scaled<T: Into<Srgba> + Mix + Clone + Send + Sync>(
+        &self,
+        color_scheme: &ColorScheme<T>,
+        scale: impl Fn(f32) -> f32 + Send + Sync,
+    ) -> RgbaImage {
+        let domain = color_scheme.domain();
+        ImageBuffer::from_par_fn(self.size.x, self.size.y, |i, j| {
+            let weight = scale(self.at(i, self.size.y - j - 1));
+            let weight_mapped = (weight - scale(self.minimum)) * domain.length()
+                / (scale(self.maximum) - scale(self.minimum))
+                + domain.start();
+            let color = color_scheme.sample_unchecked(weight_mapped);
+            Rgba(color.into().to_u8_array())
+        })
+    }
+
+    #[inline]
+    fn at(&self, x: u32, y: u32) -> f32 {
+        self.data[y as usize * self.size.x as usize + x as usize]
+    }
+}
+
 fn send_dump_on_result(
     solution: On<Insert, vector::Solution>,
     solvers: Query<&vector::Solution>,
@@ -160,7 +208,8 @@ fn stop_when_all_completed(
     solvers: Query<&vector::Solution>,
     mut app_exit_writer: MessageWriter<AppExit>,
     mut output: NonSendMut<Output>,
-    output_image: Option<NonSend<OutputTexture>>,
+    output_image: Option<Res<OutputTexture>>,
+    color_scheme: Res<OutputColorscheme>,
 ) -> bevy::ecs::error::Result {
     if !solvers.is_empty()
         && !solvers
@@ -171,9 +220,7 @@ fn stop_when_all_completed(
     }
 
     if let Some(image) = output_image {
-        let buffer = image.heatmap.render_default();
-        let image = ImageBuffer::<Rgba<_>, _>::from_raw(image.width, image.height, &*buffer)
-            .ok_or("Buffer is not large enough")?;
+        let image = image.render_to_scaled(&*color_scheme, f32::cbrt);
         image.write_with_encoder(PngEncoder::new(&mut output.0))?;
     }
 
@@ -211,55 +258,6 @@ struct ConfigIter {
     obstacle_offsets: Vec<f32>,
     trial_vector_dissipations: Vec<f32>,
     progression: (usize, usize, usize),
-}
-
-#[derive(Debug, Resource, Clone)]
-struct PointIter {
-    min: Vec2,
-    dv: Vec2,
-    k: u32,
-    pos: UVec2,
-    emitted: u32,
-    n: u32,
-}
-
-impl PointIter {
-    fn new(area: Rect, n: u32) -> Self {
-        let aspect_ratio = area.width() / area.height();
-        let k = ((n as f32) * aspect_ratio).sqrt().ceil() as _;
-        let l = (n + k - 1) / k;
-
-        let dv = (area.max - area.min) / (vec2(k as f32, l as f32) - 1.0);
-
-        Self {
-            min: area.min,
-            dv,
-            k,
-            pos: uvec2(0, 0),
-            emitted: 0,
-            n,
-        }
-    }
-}
-
-impl Iterator for PointIter {
-    type Item = (Vec2, UVec2);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.emitted >= self.n {
-            return None;
-        }
-
-        let z = self.min + self.pos.as_vec2() * self.dv;
-        self.pos.y += 1;
-        if self.pos.y == self.k {
-            self.pos.y = 0;
-            self.pos.x += 1;
-        }
-
-        self.emitted += 1;
-        Some((z, self.pos))
-    }
 }
 
 impl Default for ConfigIter {
@@ -315,7 +313,7 @@ impl Iterator for ConfigIter {
 
 fn save_result_on_dump_in_image(
     dump: On<DumpEvent>,
-    mut output_image: NonSendMut<OutputTexture>,
+    mut output_image: ResMut<OutputTexture>,
     solvers: Query<(Entity, &vector::Properties, &vector::Solution, &Position)>,
     mut commands: Commands,
 ) -> bevy::ecs::error::Result {
@@ -327,16 +325,13 @@ fn save_result_on_dump_in_image(
         return Ok(());
     };
 
-    let stamp = libheatmap::heatmap::HeatmapStamp::r#gen(1);
     let pixel_color = match solution {
         vector::Solution::Pending => unreachable!(),
         vector::Solution::Unsolvable => 0.0,
         vector::Solution::Ready => props.total_length,
         vector::Solution::Disabled => 0.0,
     };
-    output_image
-        .heatmap
-        .add_weighted_point_with_stamp(pos.x, pos.y, pixel_color, &stamp);
+    output_image.add_point(**pos, pixel_color);
     commands.entity(id).despawn();
 
     Ok(())

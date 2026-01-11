@@ -113,7 +113,7 @@ impl Plugin for ViewerPlugin {
                                 Solution::Pending => ("???", Color::WHITE),
                                 Solution::Ready => ("yes", Srgba::GREEN.into()),
                                 Solution::Unsolvable => ("no", Srgba::RED.into()),
-                                Solution::Disabled => ("???", Color::WHITE.darker(0.3))
+                                Solution::Disabled => ("???", Color::WHITE.darker(0.3)),
                             };
                             output.clear();
                             output.push_str(t);
@@ -392,6 +392,63 @@ fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
         end_point: Vec2::ZERO,
     });
 
+    fn drawer(title: impl Into<String>, content: impl Bundle, background: Color) -> impl Bundle {
+        (
+            Node {
+                margin: UiRect::all(px(8)),
+                border: UiRect::all(px(2)),
+                display: Display::Grid,
+                grid_template_columns: vec![GridTrack::auto(), GridTrack::px(40.0)],
+                ..default()
+            },
+            Pickable::default(),
+            BorderRadius::all(px(12)),
+            BorderColor::all(Color::WHITE),
+            BackgroundColor(background),
+            UiTransform::IDENTITY,
+            children![
+                content,
+                (
+                    Node {
+                        border: UiRect::left(px(2)),
+                        padding: UiRect::all(px(4)),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    BorderColor::all(Color::WHITE),
+                    BorderRadius::right(px(12)),
+                    BackgroundColor(background.mix(&Color::BLACK, 0.3)),
+                    children![(
+                        UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_2)),
+                        Text::new(title),
+                        Pickable::IGNORE
+                    )],
+                    Button,
+                    observe(
+                        |click: On<Pointer<Click>>,
+                         mut nodes: Query<(&ChildOf, &mut UiTransform)>,
+                         mut toggled: Local<bool>| {
+                            let Ok(this) = nodes.get(click.entity) else {
+                                return;
+                            };
+                            let Ok((_, mut transform)) = nodes.get_mut(this.0.0) else {
+                                return;
+                            };
+                            if *toggled {
+                                *toggled = false;
+                                transform.translation.x = Val::Percent(-100.0);
+                            } else {
+                                *toggled = true;
+                                transform.translation = Val2::ZERO;
+                            }
+                        }
+                    )
+                )
+            ],
+        )
+    }
+
     commands.spawn((
         Node {
             width: percent(20),
@@ -402,121 +459,111 @@ fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
         },
         Pickable::IGNORE,
         children![
-            (
-                Node {
-                    margin: UiRect::all(px(8)),
-                    padding: UiRect::all(px(4)),
-                    border: UiRect::all(px(2)),
-                    display: Display::Grid,
-                    grid_template_columns: vec![
-                        RepeatedGridTrack::percent(1, 70.0),
-                        RepeatedGridTrack::auto(1)
-                    ],
-                    row_gap: px(4),
-                    ..default()
-                },
-                Pickable::default(),
-                BackgroundColor(Color::linear_rgb(0.07, 0.07, 0.07)),
-                BorderRadius::all(px(12)),
-                BorderColor::all(Color::WHITE),
-                children![
-                    Text::new("Cursor X:"),
-                    PositionXOutMonitor,
-                    Text::new("Cursor Y:"),
-                    PositionYOutMonitor,
-                    Text::new("Total distance:"),
-                    DistanceOutMonitor,
-                    Text::new("Solution found:"),
-                    SolvedOutMonitor,
-                    Text::new("Time to solve:"),
-                    SolutionTimeOutMonitor,
-                ],
+            drawer(
+                "Properties",
+                (
+                    Node {
+                        padding: UiRect::all(px(4)),
+                        display: Display::Grid,
+                        grid_template_columns: vec![GridTrack::percent(70.0), GridTrack::auto()],
+                        row_gap: px(4),
+                        ..default()
+                    },
+                    children![
+                        Text::new("Cursor X:"),
+                        PositionXOutMonitor,
+                        Text::new("Cursor Y:"),
+                        PositionYOutMonitor,
+                        Text::new("Total distance:"),
+                        DistanceOutMonitor,
+                        Text::new("Solution found:"),
+                        SolvedOutMonitor,
+                        Text::new("Time to solve:"),
+                        SolutionTimeOutMonitor,
+                    ]
+                ),
+                Color::linear_rgb(0.07, 0.07, 0.07)
             ),
-            (
-                Node {
-                    margin: UiRect::all(px(8)),
-                    padding: UiRect::all(px(4)),
-                    border: UiRect::all(px(2)),
-                    display: Display::Grid,
-                    grid_template_columns: vec![
-                        RepeatedGridTrack::percent(1, 70.0),
-                        RepeatedGridTrack::auto(1)
-                    ],
-                    row_gap: px(4),
-                    ..default()
-                },
-                Pickable::default(),
-                BackgroundColor(Color::linear_rgb(0.07, 0.07, 0.07)),
-                BorderRadius::all(px(12)),
-                BorderColor::all(Color::WHITE),
-                children![
-                    Text::new("Goals per frame:"),
-                    (
-                        slider(
-                            SliderProps {
-                                value: 1.0,
-                                min: 1.0,
-                                max: 10.0
-                            },
-                            (SliderStep(1.0), SliderPrecision(0))
+            drawer(
+                "Settings",
+                (
+                    Node {
+                        padding: UiRect::all(px(4)),
+                        display: Display::Grid,
+                        grid_template_columns: vec![GridTrack::percent(70.0), GridTrack::auto()],
+                        row_gap: px(4),
+                        ..default()
+                    },
+                    children![
+                        Text::new("Goals per frame:"),
+                        (
+                            slider(
+                                SliderProps {
+                                    value: 1.0,
+                                    min: 1.0,
+                                    max: 10.0
+                                },
+                                (SliderStep(1.0), SliderPrecision(0))
+                            ),
+                            observe(
+                                |on_change: On<ValueChange<f32>>,
+                                 mut config: Single<&mut vector::Config>| {
+                                    config.goals_per_iteration = on_change.value as usize;
+                                }
+                            ),
+                            observe(slider_self_update)
                         ),
-                        observe(
-                            |on_change: On<ValueChange<f32>>,
-                             mut config: Single<&mut vector::Config>| {
-                                config.goals_per_iteration = on_change.value as usize;
-                            }
+                        Text::new("Path offset:"),
+                        (
+                            slider(
+                                SliderProps {
+                                    value: 0.1,
+                                    min: 0.01,
+                                    max: 5.0
+                                },
+                                (SliderStep(0.01), SliderPrecision(2))
+                            ),
+                            observe(
+                                |on_change: On<ValueChange<f32>>,
+                                 mut config: Single<&mut vector::Config>| {
+                                    config.obstacle_offset = on_change.value;
+                                }
+                            ),
+                            observe(slider_self_update),
                         ),
-                        observe(slider_self_update)
-                    ),
-                    Text::new("Path offset:"),
-                    (
-                        slider(
-                            SliderProps {
-                                value: 0.1,
-                                min: 0.01,
-                                max: 5.0
-                            },
-                            (SliderStep(0.01), SliderPrecision(2))
+                        Text::new("Center friction:"),
+                        (
+                            slider(
+                                SliderProps {
+                                    value: 0.0,
+                                    min: 0.0,
+                                    max: 1.0
+                                },
+                                (SliderStep(0.1), SliderPrecision(1))
+                            ),
+                            observe(
+                                |on_change: On<ValueChange<f32>>,
+                                 mut config: Single<&mut vector::Config>| {
+                                    config.trial_vector_dissipation = on_change.value;
+                                }
+                            ),
+                            observe(slider_self_update),
                         ),
-                        observe(
-                            |on_change: On<ValueChange<f32>>,
-                             mut config: Single<&mut vector::Config>| {
-                                config.obstacle_offset = on_change.value;
-                            }
+                        Text::new("Show normals:"),
+                        (
+                            checkbox((), ()),
+                            observe(
+                                |on_change: On<ValueChange<bool>>,
+                                 mut state: ResMut<ShowNormalsInMonitor>| {
+                                    state.0 = on_change.value;
+                                }
+                            ),
+                            observe(checkbox_self_update)
                         ),
-                        observe(slider_self_update),
-                    ),
-                    Text::new("Center friction:"),
-                    (
-                        slider(
-                            SliderProps {
-                                value: 0.0,
-                                min: 0.0,
-                                max: 1.0
-                            },
-                            (SliderStep(0.1), SliderPrecision(1))
-                        ),
-                        observe(
-                            |on_change: On<ValueChange<f32>>,
-                             mut config: Single<&mut vector::Config>| {
-                                config.trial_vector_dissipation = on_change.value;
-                            }
-                        ),
-                        observe(slider_self_update),
-                    ),
-                    Text::new("Show normals:"),
-                    (
-                        checkbox((), ()),
-                        observe(
-                            |on_change: On<ValueChange<bool>>,
-                             mut state: ResMut<ShowNormalsInMonitor>| {
-                                state.0 = on_change.value;
-                            }
-                        ),
-                        observe(checkbox_self_update)
-                    ),
-                ],
-            )
+                    ]
+                ),
+                Color::linear_rgb(0.07, 0.07, 0.07)
+            ),
         ],
     ));
 }
