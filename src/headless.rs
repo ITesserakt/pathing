@@ -1,4 +1,7 @@
-use std::{io::Write, time::Duration};
+use std::{
+    io::{ErrorKind, Write},
+    time::Duration,
+};
 
 use bevy::{
     camera::primitives::Aabb,
@@ -47,7 +50,11 @@ pub struct ImageHeadlessPlugin(pub ImageHeadlessArgs);
 impl Plugin for ImageHeadlessPlugin {
     fn build(&self, app: &mut App) {
         if self.0.output.is_file() {
-            std::fs::remove_file(self.0.output.filename()).expect("Unable to clear output");
+            match std::fs::remove_file(self.0.output.filename()) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => panic!("Unable to clear output: {e}"),
+            };
         }
         let output = self.0.output.clone().into_writer().unwrap();
         let goals_per_iteration = self.0.goals_per_frame;
@@ -116,7 +123,11 @@ impl Plugin for ImageHeadlessPlugin {
 impl Plugin for HyperHeadlessPlugin {
     fn build(&self, app: &mut App) {
         if self.0.output.is_file() {
-            std::fs::remove_file(self.0.output.filename()).expect("Unable to clear output");
+            match std::fs::remove_file(self.0.output.filename()) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => panic!("Unable to clear output: {e}"),
+            };
         }
         let output = self.0.output.clone().into_writer().unwrap();
 
@@ -209,7 +220,7 @@ fn stop_when_all_completed(
     mut app_exit_writer: MessageWriter<AppExit>,
     mut output: NonSendMut<Output>,
     output_image: Option<Res<OutputTexture>>,
-    color_scheme: Res<OutputColorscheme>,
+    color_scheme: Option<Res<OutputColorscheme>>,
 ) -> bevy::ecs::error::Result {
     if !solvers.is_empty()
         && !solvers
@@ -219,7 +230,9 @@ fn stop_when_all_completed(
         return Ok(());
     }
 
-    if let Some(image) = output_image {
+    if let Some(image) = output_image
+        && let Some(color_scheme) = color_scheme
+    {
         let image = image.render_to_scaled(&*color_scheme, f32::cbrt);
         image.write_with_encoder(PngEncoder::new(&mut output.0))?;
     }
@@ -355,6 +368,7 @@ fn save_result_on_dump_in_file(
         goals_per_iteration: usize,
         elapsed: Option<u128>,
         length: Option<f32>,
+        goals: usize,
     }
 
     let solver = match &*dump {
@@ -365,14 +379,19 @@ fn save_result_on_dump_in_file(
         return Ok(());
     };
 
-    let (elapsed, length) = match solution {
+    let (elapsed, length, goals) = match solution {
         vector::Solution::Pending => unreachable!(),
-        vector::Solution::Unsolvable => (Some(props.total_duration.as_nanos()), None),
+        vector::Solution::Unsolvable => (
+            Some(props.total_duration.as_nanos()),
+            None,
+            props.total_goals,
+        ),
         vector::Solution::Ready => (
             Some(props.total_duration.as_nanos()),
             Some(props.total_length),
+            props.total_goals,
         ),
-        vector::Solution::Disabled => (None, None),
+        vector::Solution::Disabled => (None, None, props.total_goals),
     };
 
     serde_json::to_writer(
@@ -383,6 +402,7 @@ fn save_result_on_dump_in_file(
             trial_vector_dissipation: config.trial_vector_dissipation,
             elapsed,
             length,
+            goals,
         },
     )?;
     writeln!(&mut output.0)?;

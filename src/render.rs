@@ -38,6 +38,9 @@ struct PositionYOutMonitor;
 #[require(Text)]
 struct DistanceOutMonitor;
 #[derive(Debug, Component)]
+#[require(Text)]
+struct GoalsOutMonitor;
+#[derive(Debug, Component)]
 #[require(Text, TextColor)]
 struct SolvedOutMonitor;
 #[derive(Debug, Component)]
@@ -104,7 +107,11 @@ impl Plugin for ViewerPlugin {
                     update_endpoint,
                     update_properties::<DistanceOutMonitor, &mut Text>(|p, _, mut output| {
                         output.0.clear();
-                        _ = write!(output.0, "{:.2}", p.total_length)
+                        _ = write!(output.0, "{:.2}", p.total_length);
+                    }),
+                    update_properties::<GoalsOutMonitor, &mut Text>(|p, _, mut output| {
+                        output.0.clear();
+                        _ = write!(output.0, "{}", p.total_goals);
                     }),
                     update_properties::<SolvedOutMonitor, (&mut Text, &mut TextColor)>(
                         |_, s, (mut output, mut color)| {
@@ -476,6 +483,8 @@ fn startup(mut store: ResMut<GizmoConfigStore>, mut commands: Commands) {
                         PositionYOutMonitor,
                         Text::new("Total distance:"),
                         DistanceOutMonitor,
+                        Text::new("Total goals:"),
+                        GoalsOutMonitor,
                         Text::new("Solution found:"),
                         SolvedOutMonitor,
                         Text::new("Time to solve:"),

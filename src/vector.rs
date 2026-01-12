@@ -36,6 +36,7 @@ struct Model {
 pub struct Properties {
     pub total_length: f32,
     pub total_duration: Duration,
+    pub total_goals: usize,
 }
 
 #[derive(Debug, Component)]
@@ -170,6 +171,7 @@ fn reset_solvers(
 
         properties.total_length = 0.0;
         properties.total_duration = Duration::ZERO;
+        properties.total_goals = 0;
 
         commands.entity(id).insert(Solution::Disabled);
     }
@@ -182,11 +184,12 @@ fn combine_vec((acc, count): (Vec2, u32), next: Vec2) -> (Vec2, u32) {
 enum GoalResolution {
     Failure,
     DegradedGoal,
-    Success {
+    Subgoals {
         intermediate_goal: Vec2,
         next_center: Vec2,
         obstacle_id: Entity,
     },
+    Clear,
 }
 
 fn solve_single_goal(
@@ -198,74 +201,75 @@ fn solve_single_goal(
     obstacle_offset: f32,
     dissipation: f32,
     centers: &EntityHashMap<Center>,
-) -> impl IntoIterator<Item = GoalResolution> + use<> {
-    let mut result = SmallVec::<[_; 1]>::new();
+) -> GoalResolution {
     let direction = match Dir2::new(destination - origin) {
         Ok(x) => x,
-        Err(_) => {
-            result.push(GoalResolution::DegradedGoal);
-            return result;
-        }
+        Err(_) => return GoalResolution::DegradedGoal,
     };
     let cast = RayCast2d::new(origin, direction, origin.distance(destination));
+    let mut failed = false;
 
-    obstacles
-        .iter()
-        .for_each(|(id, transform, obstacle, aabb)| {
-            let isometry = Isometry2d::new(
-                transform.translation.xy(),
-                transform.rotation.to_euler(EulerRot::ZYZ).0.into(),
-            );
-            if obstacle.contains(origin, isometry) || obstacle.contains(destination, isometry) {
-                result.push(GoalResolution::Failure);
-                return;
-            }
-            let aabb = Aabb2d::new(aabb.center.xy(), aabb.half_extents.xy())
-                .transformed_by(isometry.translation, isometry.rotation);
-            if cast.aabb_intersection_at(&aabb).is_none() {
-                return;
-            }
+    for (id, transform, obstacle, aabb) in obstacles {
+        let isometry = Isometry2d::new(
+            transform.translation.xy(),
+            transform.rotation.to_euler(EulerRot::ZYZ).0.into(),
+        );
+        if obstacle.contains(origin, isometry) || obstacle.contains(destination, isometry) {
+            failed = true;
+            continue;
+        }
 
-            let (sum, cnt) = obstacle
-                .ray_intersection(isometry, &cast)
-                .map(|it| it.point)
-                .fold((Vec2::ZERO, 0), combine_vec);
-            if cnt == 0 {
-                return;
-            }
+        let aabb = Aabb2d::new(aabb.center.xy(), aabb.half_extents.xy())
+            .transformed_by(isometry.translation, isometry.rotation);
+        if cast.aabb_intersection_at(&aabb).is_none() {
+            continue;
+        }
 
-            let median = sum / cnt as f32;
-            let center = centers
-                .get(&id)
-                .map_or(transform.translation.xy(), |it| it.0);
-            let (center, next_center, direction) = match Dir2::new(median - center) {
-                Ok(direction) => {
-                    let next_center = median.lerp(center, dissipation);
-                    (center, next_center, direction)
-                }
-                _ => {
-                    let center = transform.translation.xy();
-                    (center, center, Dir2::new(median - center).unwrap())
-                }
-            };
-            let cast = RayCast2d::new(center, direction, f32::INFINITY);
-            let local_intersection = obstacle.ray_intersection(isometry, &cast).min_by_key(|it| {
-                let original_cast_segment = Segment2d::new(origin, destination);
-                let distance = point_segment_distance_2d(it.point, original_cast_segment);
-                FloatOrd(distance)
-            });
+        let (sum, cnt) = obstacle
+            .ray_intersection(isometry, &cast)
+            .map(|it| it.point)
+            .fold((Vec2::ZERO, 0), combine_vec);
+        if cnt == 0 {
+            continue;
+        }
 
-            if let Some(hit) = local_intersection {
-                let outside = hit.segment.scaled_direction().perp_dot(direction.as_vec2());
-                result.push(GoalResolution::Success {
-                    intermediate_goal: hit.point + obstacle_offset * outside.signum() * direction,
-                    next_center,
-                    obstacle_id: id,
-                })
+        let median = sum / cnt as f32;
+        let center = centers
+            .get(&id)
+            .map_or(transform.translation.xy(), |it| it.0);
+        let (center, next_center, direction) = match Dir2::new(median - center) {
+            Ok(direction) => {
+                let next_center = median.lerp(center, dissipation);
+                (center, next_center, direction)
             }
+            _ => {
+                let center = transform.translation.xy();
+                (center, center, Dir2::new(median - center).unwrap())
+            }
+        };
+
+        let cast = RayCast2d::new(center, direction, f32::INFINITY);
+        let local_intersection = obstacle.ray_intersection(isometry, &cast).min_by_key(|it| {
+            let original_cast_segment = Segment2d::new(origin, destination);
+            let distance = point_segment_distance_2d(it.point, original_cast_segment);
+            FloatOrd(distance)
         });
 
-    result
+        if let Some(hit) = local_intersection {
+            let outside = hit.segment.scaled_direction().perp_dot(direction.as_vec2());
+            return GoalResolution::Subgoals {
+                intermediate_goal: hit.point + obstacle_offset * outside.signum() * direction,
+                next_center,
+                obstacle_id: id,
+            };
+        }
+    }
+
+    if failed {
+        GoalResolution::Failure
+    } else {
+        GoalResolution::Clear
+    }
 }
 
 fn solve_many(
@@ -305,52 +309,39 @@ fn solve_many(
                 let to_take = model.goals.len().min(config.goals_per_iteration);
                 let range = model.goals.len() - to_take..;
                 let to_process = model.goals.drain(range).collect::<SmallVec<[_; 2]>>();
+                properties.total_goals += to_process.len();
 
                 'goals: for goal in to_process.into_iter().rev() {
-                    let container = solve_single_goal(
+                    let resolution = solve_single_goal(
                         goal,
                         &obstacles,
                         config.obstacle_offset,
                         config.trial_vector_dissipation,
                         &model.centers,
                     );
-                    let mut rx = container.into_iter();
 
-                    let mut any_broken = false;
-                    let intersection = 'receives: loop {
-                        match rx.next() {
-                            Some(GoalResolution::Failure) => {
-                                // point end up inside some obstacle or resulting line will intersect obstacle
-                                any_broken = true;
-                                continue 'receives;
-                            }
-                            Some(GoalResolution::DegradedGoal) => {
-                                // origin and destination actually are the same points now
-                                // we can safely skip them
-                                continue 'goals;
-                            }
-                            Some(GoalResolution::Success {
-                                intermediate_goal,
-                                next_center,
-                                obstacle_id,
-                            }) => {
-                                // split old goal into two and update obstacle's center
-                                model.centers.insert(obstacle_id, Center(next_center));
-                                break 'receives intermediate_goal;
-                            }
-                            None if any_broken => {
-                                _ = tx.send(PropagateSolution {
-                                    on: id.to_bits(),
-                                    value: Solution::Unsolvable,
-                                });
-                                return;
-                            }
-                            None => {
-                                let length = goal.origin.distance(goal.destination);
-                                model.path.push((goal.origin, goal.destination));
-                                properties.total_length += length;
-                                continue 'goals;
-                            }
+                    let intersection = match resolution {
+                        GoalResolution::Failure => {
+                            _ = tx.send(PropagateSolution {
+                                on: id.to_bits(),
+                                value: Solution::Unsolvable,
+                            });
+                            return;
+                        }
+                        GoalResolution::DegradedGoal => continue 'goals,
+                        GoalResolution::Clear => {
+                            let length = goal.origin.distance(goal.destination);
+                            model.path.push((goal.origin, goal.destination));
+                            properties.total_length += length;
+                            continue 'goals;
+                        }
+                        GoalResolution::Subgoals {
+                            intermediate_goal,
+                            next_center,
+                            obstacle_id,
+                        } => {
+                            model.centers.insert(obstacle_id, Center(next_center));
+                            intermediate_goal
                         }
                     };
 
